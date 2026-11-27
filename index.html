@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1d1f24">
+<title>Kingdomino helper</title>
+<style>
+  :root { --bg:#1d1f24; --panel:#2a2d35; --fg:#f2f2f2; --dim:#a6abb8; --accent:#ffd34d; --go:#4caf50;
+    --t0:#e8b93c; --t1:#2f7d32; --t2:#3b8fd9; --t3:#9ccc3d; --t4:#a89878; --t5:#3a3038; --castle:#f4f0e6; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.35 system-ui,sans-serif; }
+  main { max-width:520px; margin:0 auto; padding:12px 12px 32px; }
+  h1 { font-size:20px; margin:4px 0 2px; } h2 { font-size:17px; margin:14px 0 8px; }
+  p { margin:6px 0; } .dim { color:var(--dim); font-size:14px; }
+  .bar { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }
+  button { font:inherit; font-weight:600; color:var(--fg); background:var(--panel); border:1px solid #444a57; border-radius:10px; padding:12px 14px; cursor:pointer; }
+  button.primary { background:var(--go); border-color:var(--go); color:#fff; width:100%; font-size:18px; padding:15px; margin-top:10px; }
+  button.small { padding:6px 10px; font-size:13px; font-weight:500; }
+  button.on { background:var(--accent); color:#222; border-color:var(--accent); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .stack > * + * { margin-top:8px; }
+  /* domino */
+  .dom { display:inline-flex; border-radius:6px; overflow:hidden; outline:2px solid #fff3; vertical-align:middle; }
+  .sq { width:44px; height:44px; display:flex; align-items:center; justify-content:center; font-size:13px; line-height:1; }
+  .dom.big .sq { width:62px; height:62px; font-size:17px; }
+  /* camera */
+  #cam { position:relative; width:100%; background:#000; border-radius:10px; overflow:hidden; }
+  #cam video, #cam img { display:block; width:100%; height:auto; }
+  .slot { position:absolute; border:3px solid var(--accent); border-radius:6px; box-shadow:0 0 0 2000px #0000; }
+  .slot::after { content:''; position:absolute; left:50%; top:0; bottom:0; border-left:2px dashed #ffd34daa; }
+  /* line of dominoes */
+  .lineitem { display:flex; align-items:center; gap:10px; background:var(--panel); border-radius:10px; padding:8px; border:3px solid transparent; }
+  .lineitem.taken { opacity:.4; } .lineitem.pick { border-color:var(--go); }
+  .lineitem img { width:96px; height:48px; border-radius:4px; object-fit:cover; }
+  .lineitem .grow { flex:1; min-width:0; } .tag { font-weight:700; color:var(--go); }
+  /* kingdom */
+  .board { display:grid; gap:2px; margin:0 auto; position:relative; touch-action:manipulation; }
+  .cell { aspect-ratio:1; border-radius:4px; background:#33373f; display:flex; align-items:center; justify-content:center; font-size:clamp(9px,3.2vw,16px); line-height:1; }
+  .cell.out { background:#24272d; } .cell.tap { outline:2px dashed #fff5; outline-offset:-3px; cursor:pointer; } .cell.sel { outline:3px solid var(--accent); outline-offset:-3px; }
+  .cell.t6 { font-size:clamp(18px,7vw,34px); }
+  .ghost { border:4px solid #fff; border-radius:8px; pointer-events:none; animation:pulse 1s infinite alternate; z-index:2; box-shadow:0 0 12px #000; }
+  @keyframes pulse { from { border-color:#fff; } to { border-color:var(--go); } }
+  .card { background:var(--panel); border-radius:12px; padding:12px; }
+  .big { font-size:19px; font-weight:700; }
+  /* picker */
+  #modal { position:fixed; inset:0; background:#000c; display:none; align-items:flex-end; justify-content:center; z-index:10; }
+  #modal.show { display:flex; } #modal .sheet { background:var(--bg); width:100%; max-width:520px; max-height:86vh; overflow:auto; border-radius:16px 16px 0 0; padding:14px; }
+  .t0{background:var(--t0)} .t1{background:var(--t1)} .t2{background:var(--t2)} .t3{background:var(--t3)} .t4{background:var(--t4)} .t5{background:var(--t5)} .t6{background:var(--castle);color:#333}
+  .crown { width:1.05em; height:.85em; margin:0 .5px; }
+  .choices { display:flex; flex-wrap:wrap; gap:10px; } .choices .dom { cursor:pointer; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+<div id="modal"><div class="sheet" id="sheet"></div></div>
+<script src="engine.js"></script>
+<script>
+'use strict';
+const $ = (s, el = document) => el.querySelector(s);
+const h = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'style') e.style.cssText = v; else if (v !== false && v != null) e.setAttribute(k, v); }
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(k)); return e; };
+const ROUNDS = 12, KEY = 'kingdomino-helper-v1';
+const crowns = n => Array.from({ length: n }, () => { const s = document.createElement('span'); s.style.display = 'contents';
+  s.innerHTML = '<svg class="crown" viewBox="0 0 20 16"><path d="M1.5 15h17l1-11-5 4-4.5-7.5L5.5 8l-5-4z" fill="#ffd34d" stroke="#4a3200" stroke-width="1.6" stroke-linejoin="round"/></svg>'; return s; });
+const tileName = t => [t.a, t.b].map(x => KD.NAMES[x.t] + '*'.repeat(x.c)).join(' + ');
+const domEl = (t, cls = '', flip = false) => { const [x, y] = flip ? [t.b, t.a] : [t.a, t.b];
+  return h('span', { class: 'dom ' + cls }, h('span', { class: 'sq t' + x.t }, crowns(x.c)), h('span', { class: 'sq t' + y.t }, crowns(y.c))); };
+
+// ---------------- state ----------------
+let S = null, stream = null, slots = [];
+const fresh = players => ({ players, round: 1, t: Array.from(KD.newBoard().t), c: Array(81).fill(0), held: null, counts: KD.TYPES.map(t => t.n), phase: 'snap', line: [], history: [] });
+const board = () => ({ t: Int8Array.from(S.t), c: Int8Array.from(S.c) });
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch (e) { return null; } };
+const snapshot = () => { const { history, ...rest } = S; S.history.push(JSON.stringify(rest)); if (S.history.length > 15) S.history.shift(); };
+function undo() { if (!S.history.length) return; const hist = S.history; const prev = JSON.parse(hist.pop()); S = { ...prev, history: hist }; save(); render(); }
+
+// ---------------- screens ----------------
+function render() { stopCam(); const app = $('#app'); app.innerHTML = '';
+  if (!S) return app.append(home());
+  app.append(h('div', { class: 'bar' },
+    h('div', {}, h('b', {}, S.phase === 'end' ? 'Game over' : S.round > ROUNDS ? 'Last domino' : `Round ${S.round} of ${ROUNDS}`), h('span', { class: 'dim' }, `  ·  ${score().total} pts`)),
+    h('div', { class: 'row' }, S.history.length ? h('button', { class: 'small', onclick: undo }, 'Undo turn') : null,
+      h('button', { class: 'small', onclick: () => { if (confirm('Abandon this game?')) { S = null; localStorage.removeItem(KEY); render(); } } }, 'Quit'))));
+  app.append({ snap, confirm: confirmScreen, advice, end }[S.phase]()); }
+const score = () => KD.finalScore(board());
+
+function home() { const saved = load(); let players = 4;
+  const pb = n => h('button', { class: n === players ? 'on' : '', onclick: e => { players = n; e.target.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === e.target)); } }, n + ' players');
+  return h('div', { class: 'stack' }, h('h1', {}, 'Kingdomino helper'),
+    h('p', { class: 'dim' }, 'On your turn: snap the line of dominoes, fix anything it misread, then it shows where to place the domino you hold and which one to pick. 5×5 kingdom, castle-in-the-middle and full-grid bonuses on.'),
+    h('div', { class: 'row' }, pb(3), pb(4)),
+    h('button', { class: 'primary', onclick: () => { S = fresh(players); save(); render(); } }, 'Start new game'),
+    saved && saved.phase !== 'end' ? h('button', { style: 'width:100%', onclick: () => { S = saved; render(); } }, `Resume game (round ${Math.min(saved.round, ROUNDS)})`) : null);
+}
+
+// ----- 1. snap -----
+function snap() {
+  const cam = h('div', { id: 'cam' }), msg = h('p', { class: 'dim' }, 'Starting camera…');
+  const video = h('video', { playsinline: '', muted: '', autoplay: '' }); cam.append(video);
+  const shoot = h('button', { class: 'primary', disabled: '', onclick: () => readFrame(video, video.videoWidth, video.videoHeight) }, 'Read dominoes');
+  const file = h('input', { type: 'file', accept: 'image/*', capture: 'environment', style: 'display:none', onchange: async e => { const f = e.target.files[0]; if (!f) return;
+    const im = new Image(); im.src = URL.createObjectURL(f); await im.decode(); layoutSlots(cam, im.naturalWidth, im.naturalHeight); readFrame(im, im.naturalWidth, im.naturalHeight); } });
+  navigator.mediaDevices?.getUserMedia?.({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } }).then(async s => {
+    if (S.phase !== 'snap' || !cam.isConnected) { s.getTracks().forEach(t => t.stop()); return; }
+    stream = s; video.srcObject = s; await video.play().catch(() => {});
+    const ready = () => { layoutSlots(cam, video.videoWidth, video.videoHeight); shoot.disabled = false; msg.textContent = `Fit each domino in a box, long side across. ${S.players} boxes, top to bottom in line order.`; };
+    video.videoWidth ? ready() : video.addEventListener('loadedmetadata', ready, { once: true });
+  }).catch(() => { msg.textContent = 'No camera access. Enter the dominoes by hand, or take a photo framed as tightly as you can.'; cam.style.display = 'none'; shoot.style.display = 'none'; })
+    ?? (msg.textContent = 'No camera available in this browser. Enter the dominoes by hand.', cam.style.display = 'none', shoot.style.display = 'none');
+  return h('div', {}, heldCard(), cam, msg, shoot,
+    h('div', { class: 'row', style: 'margin-top:10px' },
+      h('button', { class: 'small', onclick: () => { S.line = Array.from({ length: S.players }, () => ({ id: null, taken: false, cands: [] })); S.phase = 'confirm'; render(); } }, 'Enter by hand'),
+      h('button', { class: 'small', onclick: () => file.click() }, 'Use a photo'), file));
+}
+const heldCard = () => S.held == null ? null : h('p', { class: 'dim' }, 'You are holding: ', domEl(KD.TYPES[S.held]));
+function stopCam() { if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } }
+// One box per domino, stacked in a column, in source-pixel coordinates.
+function layoutSlots(cam, vw, vh) { const n = S.players; let w = 0.66 * vw, hh = w / 2, gap = 0.15 * hh, total = n * hh + (n - 1) * gap;
+  if (total > 0.92 * vh) { const k = 0.92 * vh / total; w *= k; hh *= k; gap *= k; total *= k; }
+  slots = Array.from({ length: n }, (_, i) => ({ x: (vw - w) / 2, y: (vh - total) / 2 + i * (hh + gap), w, h: hh }));
+  cam.querySelectorAll('.slot').forEach(e => e.remove());
+  for (const s of slots) cam.append(h('div', { class: 'slot', style: `left:${100 * s.x / vw}%;top:${100 * s.y / vh}%;width:${100 * s.w / vw}%;height:${100 * s.h / vh}%` })); }
+function readFrame(src, vw, vh) {
+  const tmp = document.createElement('canvas'); tmp.width = 120; tmp.height = 120; const g = tmp.getContext('2d', { willReadFrequently: true });
+  const thumb = document.createElement('canvas'); thumb.width = 192; thumb.height = 96; const tg = thumb.getContext('2d');
+  const counts = S.counts.slice();
+  S.line = slots.map(s => { const f = [0, 1].map(k => { g.drawImage(src, s.x + k * s.w / 2, s.y, s.w / 2, s.h, 0, 0, 120, 120); return KD.features(g.getImageData(0, 0, 120, 120).data, 120, 120); });
+    tg.drawImage(src, s.x, s.y, s.w, s.h, 0, 0, 192, 96);
+    const m = KD.matchTile(f[0], f[1], counts); const top = m[0]; if (top) counts[top.type.id]--;
+    return { id: top ? top.type.id : null, taken: false, cands: m.slice(0, 6).map(x => x.type.id), crop: thumb.toDataURL('image/jpeg', 0.6) }; });
+  S.phase = 'confirm'; render();
+}
+
+// ----- 2. confirm -----
+function remaining(exceptIndex) { const c = S.counts.slice(); S.line.forEach((l, i) => { if (i !== exceptIndex && l.id != null) c[l.id]--; }); return c; }
+function confirmScreen() {
+  const items = S.line.map((l, i) => h('div', { class: 'lineitem' + (l.taken ? ' taken' : '') },
+    l.crop ? h('img', { src: l.crop, alt: 'photo' }) : null,
+    h('div', { class: 'grow', onclick: () => picker(i) }, l.id == null ? h('button', {}, 'Choose domino') : domEl(KD.TYPES[l.id]), h('div', { class: 'dim' }, l.id == null ? '' : 'tap to change')),
+    h('button', { class: 'small' + (l.taken ? ' on' : ''), onclick: () => { l.taken = !l.taken; render(); } }, l.taken ? 'Taken' : 'Free')));
+  const ok = S.line.every(l => l.id != null) && S.line.some(l => !l.taken);
+  return h('div', { class: 'stack' }, h('h2', {}, 'Is this the line?'),
+    h('p', { class: 'dim' }, 'Tap a domino to correct it. Mark the ones another player has already claimed as Taken.'), ...items,
+    h('button', { class: 'primary', disabled: ok ? null : '', onclick: () => { S.phase = 'advice'; S.adv = null; render(); } }, 'Get advice'),
+    h('button', { class: 'small', onclick: () => { S.phase = 'snap'; render(); } }, 'Retake'));
+}
+function picker(i) { const counts = remaining(i), l = S.line[i], sheet = $('#sheet'); sheet.innerHTML = '';
+  const choose = id => { l.id = id; $('#modal').classList.remove('show'); render(); };
+  const mk = ids => h('div', { class: 'choices' }, ids.filter(id => counts[id] > 0).map(id => h('span', { onclick: () => choose(id) }, domEl(KD.TYPES[id]))));
+  const likely = (l.cands || []).filter(id => counts[id] > 0);
+  sheet.append(h('div', { class: 'bar' }, h('b', {}, 'Which domino is it?'), h('button', { class: 'small', onclick: () => $('#modal').classList.remove('show') }, 'Cancel')));
+  if (likely.length) sheet.append(h('p', { class: 'dim' }, 'Most likely'), mk(likely));
+  sheet.append(h('p', { class: 'dim' }, 'All dominoes not yet seen'), mk(KD.TYPES.map(t => t.id)));
+  $('#modal').classList.add('show'); }
+
+// ----- 3. advice -----
+function advice() {
+  const b = board(), held = S.held == null ? null : KD.TYPES[S.held], lastTurn = S.round > ROUNDS;
+  const free = lastTurn ? [] : S.line.filter(l => !l.taken).map(l => KD.TYPES[l.id]);
+  if (!S.adv) { const a = KD.advise(b, held, free); S.adv = { place: a.place, pick: a.pick ? a.pick.id : null, mustDiscard: a.mustDiscard, editing: false, first: null }; }
+  const A = S.adv, out = h('div', { class: 'stack' });
+  if (held) {
+    out.append(h('h2', {}, '1. Place the domino you hold'));
+    if (A.editing) out.append(h('p', { class: 'dim' }, A.first == null ? `Tap the square where the ${KD.NAMES[held.a.t]} half (the left half shown here) goes.` : 'Now tap the square next to it for the other half.'), h('p', {}, domEl(held, 'big')));
+    else if (A.place) out.append(h('p', {}, domEl(held, 'big'), h('span', { class: 'dim' }, '  goes in the flashing outline')));
+    else out.append(h('p', { class: 'big' }, A.mustDiscard ? 'It fits nowhere: discard it.' : 'Discarded.'), h('p', {}, domEl(held)));
+    out.append(boardEl(b, held, A));
+    out.append(h('div', { class: 'row' }, h('button', { class: 'small' + (A.editing ? ' on' : ''), onclick: () => { A.editing = !A.editing; A.first = null; render(); } }, A.editing ? 'Cancel' : 'I placed it somewhere else'),
+      A.editing ? h('button', { class: 'small', onclick: () => { A.place = null; A.editing = false; render(); } }, 'I discarded it') : null));
+  } else out.append(h('p', { class: 'dim' }, 'First round: nothing to place yet.'), boardEl(b, null, A));
+  if (!lastTurn) {
+    out.append(h('h2', {}, (held ? '2. ' : '') + 'Pick this domino'));
+    S.line.forEach(l => { const t = KD.TYPES[l.id], pick = !l.taken && l.id === A.pick;
+      out.append(h('div', { class: 'lineitem' + (l.taken ? ' taken' : '') + (pick ? ' pick' : ''), onclick: () => { if (!l.taken) { A.pick = l.id; render(); } } },
+        domEl(t, pick ? 'big' : ''), h('div', { class: 'grow' }, pick ? h('span', { class: 'tag' }, '← PICK') : h('span', { class: 'dim' }, l.taken ? 'taken' : 'tap if you picked this instead')))); });
+  }
+  out.append(h('button', { class: 'primary', disabled: A.editing ? '' : null, onclick: commit }, lastTurn ? 'Done: show final score' : 'Done: next turn'));
+  return out;
+}
+function commit() { const A = S.adv; snapshot();
+  if (S.held != null && A.place) { const nb = KD.place(board(), KD.TYPES[S.held], A.place); S.t = Array.from(nb.t); S.c = Array.from(nb.c); }
+  if (S.round <= ROUNDS) { S.line.forEach(l => S.counts[l.id]--); S.held = A.pick; } else S.held = null;
+  S.round++; S.line = []; S.adv = null;
+  S.phase = S.round > ROUNDS ? (S.held == null ? 'end' : 'advice') : 'snap'; save(); render(); }
+
+// The kingdom. Shows the 5x5 it is heading for, widened to whatever a legal placement can still reach while editing.
+function boardEl(b, held, A) {
+  const bb = KD.bbox(b), w = KD.windowOf(b); let r0 = w.r0, r1 = w.r0 + 4, c0 = w.c0, c1 = w.c0 + 4;
+  const grow = i => { const r = (i / 9) | 0, q = i % 9; r0 = Math.min(r0, r); r1 = Math.max(r1, r); c0 = Math.min(c0, q); c1 = Math.max(c1, q); };
+  let legal = held && A && A.editing ? KD.placements(b, held) : [];
+  if (held && held.a.t === held.b.t && held.a.c === held.b.c) legal = legal.concat(legal.map(p => ({ i: p.j, j: p.i })));   // either end first
+  if (A && A.editing) { r0 = Math.max(0, bb.r1 - 4); r1 = Math.min(8, bb.r0 + 4); c0 = Math.max(0, bb.c1 - 4); c1 = Math.min(8, bb.c0 + 4); }
+  if (A && A.place) { grow(A.place.i); grow(A.place.j); }
+  const cols = c1 - c0 + 1, el = h('div', { class: 'board', style: `grid-template-columns:repeat(${cols},1fr);max-width:${Math.min(460, cols * 84)}px` });
+  const starts = new Set(legal.map(p => p.i)), seconds = new Set(A && A.first != null ? legal.filter(p => p.i === A.first).map(p => p.j) : []);
+  for (let r = r0; r <= r1; r++) for (let q = c0; q <= c1; q++) { const i = r * 9 + q, t = b.t[i]; let cls = 'cell', click = null;
+    const inWin = r >= w.r0 && r <= w.r0 + 4 && q >= w.c0 && q <= w.c0 + 4;
+    if (t >= 0) cls += ' t' + t; else if (!inWin) cls += ' out';
+    if (A && A.editing && t < 0) { if (A.first == null && starts.has(i)) { cls += ' tap'; click = () => { A.first = i; render(); }; }
+      else if (A.first === i) { cls += ' sel t' + held.a.t; click = () => { A.first = null; render(); }; }
+      else if (seconds.has(i)) { cls += ' tap'; click = () => { A.place = { i: A.first, j: i }; A.editing = false; A.first = null; render(); }; } }
+    const cell = h('div', { class: cls, style: `grid-row:${r - r0 + 1};grid-column:${q - c0 + 1}`, onclick: click }, t === KD.CASTLE ? '♜' : t >= 0 ? crowns(b.c[i]) : '');
+    el.append(cell); }
+  if (held && A && A.place && !A.editing) { const { i, j } = A.place;
+    for (const [cell, half] of [[i, held.a], [j, held.b]]) el.append(h('div', { class: 'cell t' + half.t, style: `grid-row:${((cell / 9) | 0) - r0 + 1};grid-column:${cell % 9 - c0 + 1};z-index:1` }, crowns(half.c)));
+    const ra = Math.min((i / 9) | 0, (j / 9) | 0) - r0 + 1, ca = Math.min(i % 9, j % 9) - c0 + 1, horiz = ((i / 9) | 0) === ((j / 9) | 0);
+    el.append(h('div', { class: 'ghost', style: `grid-row:${ra}/span ${horiz ? 1 : 2};grid-column:${ca}/span ${horiz ? 2 : 1}` })); }
+  return el;
+}
+
+// ----- end -----
+function end() { const s = score(), names = s.regs.filter(r => r.score).sort((a, b) => b.score - a.score);
+  return h('div', { class: 'stack' }, boardEl(board(), null, null),
+    h('div', { class: 'card stack' }, h('div', { class: 'big' }, `Final score: ${s.total}`),
+      ...names.map(r => h('div', {}, `${KD.NAMES[r.t]}: ${r.cells.length} squares × ${r.crowns} crowns = ${r.score}`)),
+      h('div', {}, `Castle in the middle: ${s.centred ? '+10' : 'no'}`), h('div', {}, `Full 5×5: ${s.full ? '+5' : 'no'}`)),
+    h('button', { class: 'primary', onclick: () => { S = null; localStorage.removeItem(KEY); render(); } }, 'New game'));
+}
+render();
+</script>
+</body>
+</html>

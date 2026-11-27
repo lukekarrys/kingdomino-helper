@@ -1,0 +1,125 @@
+// Kingdomino helper engine: tiles, photo reading, rules, scoring and the advice strategy.
+// No DOM in here, so it runs in the browser and in node tests alike.
+const KD = (() => {
+  const W = 0, F = 1, A = 2, G = 3, S = 4, M = 5, CASTLE = 6, EMPTY = -1;
+  const NAMES = ['wheat', 'forest', 'water', 'grass', 'swamp', 'mine'];
+  const MAXCROWN = [1, 1, 1, 2, 2, 3];
+  // [terrainA, crownsA, terrainB, crownsB, copies] -- the 48 dominoes as 33 distinct types
+  const RAW = [
+    [W,0,W,0,2],[F,0,F,0,4],[A,0,A,0,3],[G,0,G,0,2],[S,0,S,0,1],
+    [W,0,F,0,1],[W,0,A,0,1],[W,0,G,0,1],[W,0,S,0,1],[F,0,A,0,1],[F,0,G,0,1],
+    [W,1,F,0,1],[W,1,A,0,1],[W,1,G,0,1],[W,1,S,0,1],[W,1,M,0,1],
+    [F,1,W,0,4],[F,1,A,0,1],[F,1,G,0,1],[A,1,W,0,2],[A,1,F,0,4],
+    [W,0,G,1,1],[A,0,G,1,1],[W,0,S,1,1],[G,0,S,1,1],[M,1,W,0,1],
+    [W,0,G,2,1],[A,0,G,2,1],[W,0,S,2,1],[G,0,S,2,1],[M,2,W,0,1],[S,0,M,2,2],[W,0,M,3,1]];
+  const TYPES = RAW.map(([ta, ca, tb, cb, n], id) => ({ id, a: { t: ta, c: ca }, b: { t: tb, c: cb }, n }));
+
+  // ---------- board: 9x9 with the castle fixed at the centre cell; kingdom may span at most 5x5 ----------
+  const N = 9, MID = 4, CENTRE = MID * N + MID;
+  const newBoard = () => { const t = new Int8Array(N * N).fill(EMPTY), c = new Int8Array(N * N); t[CENTRE] = CASTLE; return { t, c }; };
+  const clone = b => ({ t: b.t.slice(), c: b.c.slice() });
+  const NB = Array.from({ length: N * N }, (_, i) => { const r = (i / N) | 0, q = i % N, o = [];
+    if (r > 0) o.push(i - N); if (r < N - 1) o.push(i + N); if (q > 0) o.push(i - 1); if (q < N - 1) o.push(i + 1); return o; });
+  function bbox(b) { let r0 = N, r1 = -1, c0 = N, c1 = -1;
+    for (let i = 0; i < N * N; i++) if (b.t[i] !== EMPTY) { const r = (i / N) | 0, q = i % N; if (r < r0) r0 = r; if (r > r1) r1 = r; if (q < c0) c0 = q; if (q > c1) c1 = q; }
+    return { r0, r1, c0, c1 }; }
+  // Every legal way to put `tile` down: {i, j} = cell of half a, cell of half b.
+  function placements(b, tile) {
+    const out = [], bb = bbox(b), same = tile.a.t === tile.b.t && tile.a.c === tile.b.c;
+    const touches = (cell, terr, other) => NB[cell].some(n => n !== other && (b.t[n] === CASTLE || b.t[n] === terr));
+    for (let i = 0; i < N * N; i++) { if (b.t[i] !== EMPTY) continue;
+      for (const j of NB[i]) { if (b.t[j] !== EMPTY) continue; if (same && j < i) continue;
+        const r0 = Math.min(bb.r0, (i / N) | 0, (j / N) | 0), r1 = Math.max(bb.r1, (i / N) | 0, (j / N) | 0);
+        const c0 = Math.min(bb.c0, i % N, j % N), c1 = Math.max(bb.c1, i % N, j % N);
+        if (r1 - r0 > 4 || c1 - c0 > 4) continue;
+        if (touches(i, tile.a.t, j) || touches(j, tile.b.t, i)) out.push({ i, j }); } }
+    return out;
+  }
+  function place(b, tile, p) { const n = clone(b); n.t[p.i] = tile.a.t; n.c[p.i] = tile.a.c; n.t[p.j] = tile.b.t; n.c[p.j] = tile.b.c; return n; }
+
+  function regions(b) { const seen = new Uint8Array(N * N), out = [];
+    for (let s = 0; s < N * N; s++) { if (seen[s] || b.t[s] < 0 || b.t[s] === CASTLE) continue;
+      const cells = [s]; seen[s] = 1; let crowns = 0;
+      for (let k = 0; k < cells.length; k++) { const x = cells[k]; crowns += b.c[x]; for (const n of NB[x]) if (!seen[n] && b.t[n] === b.t[s]) { seen[n] = 1; cells.push(n); } }
+      out.push({ t: b.t[s], cells, crowns, score: cells.length * crowns }); }
+    return out; }
+  const isCentred = bb => bb.r0 >= MID - 2 && bb.r1 <= MID + 2 && bb.c0 >= MID - 2 && bb.c1 <= MID + 2;
+  // The 5x5 window the kingdom will most plausibly end up in (the centred one while that is still possible).
+  function windowOf(b) { const bb = bbox(b); return { r0: Math.min(bb.r0, Math.max(MID - 2, bb.r1 - 4)), c0: Math.min(bb.c0, Math.max(MID - 2, bb.c1 - 4)) }; }
+  // Official score: regions, +10 castle in the middle (Middle Kingdom), +5 full 5x5 (Harmony).
+  function finalScore(b) { const regs = regions(b), base = regs.reduce((s, r) => s + r.score, 0), bb = bbox(b);
+    const filled = b.t.reduce((s, v) => s + (v !== EMPTY ? 1 : 0), 0);
+    const centred = isCentred(bb) && bb.r1 - bb.r0 === 4 && bb.c1 - bb.c0 === 4, full = filled === 25;
+    return { base, centred, full, total: base + (centred ? 10 : 0) + (full ? 5 : 0), regs }; }
+
+  // ---------- strategy ----------
+  // Value of a position = points already scored + what the bonuses are still worth + room for crowned regions to grow.
+  function evaluate(b) {
+    const regs = regions(b), bb = bbox(b), w = windowOf(b); let v = 0;
+    const inWin = i => { const r = (i / N) | 0, q = i % N; return r >= w.r0 && r < w.r0 + 5 && q >= w.c0 && q < w.c0 + 5; };
+    for (const r of regs) { v += r.score; const open = new Set();
+      for (const x of r.cells) for (const n of NB[x]) if (b.t[n] === EMPTY && inWin(n)) open.add(n);
+      v += r.crowns ? 0.5 * r.crowns * Math.min(open.size, 3) : (open.size ? 0.15 * r.cells.length : 0); }
+    if (isCentred(bb)) v += 10;
+    // squares that can no longer be covered by a domino: each costs a square, and any one of them costs Harmony
+    const seen = new Uint8Array(N * N); let dead = 0;
+    for (let s = 0; s < N * N; s++) { if (seen[s] || b.t[s] !== EMPTY || !inWin(s)) continue;
+      const comp = [s]; seen[s] = 1; for (let k = 0; k < comp.length; k++) for (const n of NB[comp[k]]) if (!seen[n] && b.t[n] === EMPTY && inWin(n)) { seen[n] = 1; comp.push(n); }
+      if (comp.length % 2) dead++; }
+    v += dead ? -2 * dead : 5;
+    return v;
+  }
+  const bestAfter = (b, tile) => { let best = evaluate(b) - 3, bp = null;   // -3: being forced to discard
+    for (const p of placements(b, tile)) { const v = evaluate(place(b, tile, p)); if (v > best) { best = v; bp = p; } } return { v: best, p: bp }; };
+  // held: tile type to place now (or null). available: tile types still free to pick (may be empty on the last turn).
+  // Returns { place: {i,j} | null, mustDiscard, pick: type | null, pickPlace: where the pick would go next turn }.
+  function advise(b, held, available) {
+    const firstMoves = held ? placements(b, held).map(p => ({ p, b: place(b, held, p) })) : [];
+    const mustDiscard = !!held && firstMoves.length === 0;
+    if (!firstMoves.length) firstMoves.push({ p: null, b });
+    let best = null;
+    for (const m of firstMoves) {
+      if (!available.length) { const v = evaluate(m.b); if (!best || v > best.v) best = { v, place: m.p, pick: null, pickPlace: null }; continue; }
+      for (const t of available) { const a = bestAfter(m.b, t); if (!best || a.v > best.v) best = { v: a.v, place: m.p, pick: t, pickPlace: a.p }; } }
+    return { ...best, mustDiscard };
+  }
+
+  // ---------- reading a photo ----------
+  const hsv = (r, g, b) => { r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; let h = 0;
+    if (d) { if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4; h *= 60; if (h < 0) h += 360; }
+    return [h, mx ? d / mx : 0, mx]; };
+  // Features of one half-domino: rgba pixels of the half (w x h). Terrain votes come from the inner part
+  // (tolerates sloppy framing); crown-coloured pixels are counted over the whole half (crowns sit in a corner).
+  function features(data, w, h) {
+    const votes = [0, 0, 0, 0, 0, 0]; let inner = 0, red = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const k = 4 * (y * w + x); const [H, Sx, V] = hsv(data[k], data[k + 1], data[k + 2]);
+      if (H >= 5 && H <= 30 && Sx > 0.6 && V > 0.8) red++;
+      if (x < w * 0.12 || x > w * 0.88 || y < h * 0.12 || y > h * 0.88) continue;
+      inner++;
+      if (V < 0.25) votes[M]++;
+      else if (H >= 170 && H <= 260 && Sx > 0.25) votes[A]++;
+      else if (H >= 42 && H < 160) votes[Sx > 0.62 && V > 0.4 ? G : F]++;
+      else if (H >= 12 && H < 42) { if (H >= 24 && Sx > 0.68 && V > 0.58) votes[W]++; else if (Sx > 0.3) votes[S] += 0.5; } }
+    const tot = votes.reduce((a, c) => a + c, 0) || 1;
+    return { p: votes.map(v => v / tot), raw: votes.map(v => v / (inner || 1)), red: 1000 * red / (w * h) };
+  }
+  const clamp01 = x => Math.max(0, Math.min(1, x));
+  function halfCost(f, t, c) {
+    let est;                                   // estimated crowns if this half really is terrain t
+    if (t === W) est = clamp01((0.62 - f.raw[W]) / 0.25);          // crowned wheat always shows a mill covering the field
+    else if (t === F) est = clamp01(f.red / 3.5);
+    else if (t === A) est = Math.max(clamp01(f.red / 3.5), clamp01((0.55 - f.raw[A]) / 0.12));
+    else est = Math.min(MAXCROWN[t], f.red / 4.7);
+    return (1 - f.p[t]) + 0.5 * Math.abs(c - est);
+  }
+  // Rank the tile types that are still unseen (counts[id] > 0) by how well they match the two halves.
+  function matchTile(fa, fb, counts) {
+    return TYPES.filter(t => counts[t.id] > 0).map(t => ({ type: t,
+      cost: Math.min(halfCost(fa, t.a.t, t.a.c) + halfCost(fb, t.b.t, t.b.c), halfCost(fa, t.b.t, t.b.c) + halfCost(fb, t.a.t, t.a.c)) }))
+      .sort((x, y) => x.cost - y.cost);
+  }
+
+  return { W, F, A, G, S, M, CASTLE, EMPTY, N, MID, CENTRE, NAMES, TYPES, NB, newBoard, clone, bbox, placements, place, regions,
+    finalScore, evaluate, advise, features, matchTile, windowOf, isCentred };
+})();
+if (typeof module !== 'undefined') module.exports = KD;

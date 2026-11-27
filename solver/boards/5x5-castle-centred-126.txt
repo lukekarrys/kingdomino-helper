@@ -1,0 +1,5 @@
+ W0=  M3   M2 v M2 v M2 v
+ W0=  M1   S0   S0   W0  
+ W1=  M0   [C]  S2=  G0  
+ W0 v W0 v W1=  S0   G0 v
+ S2   S1   S0=  S0   S1  
