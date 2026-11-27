@@ -25,7 +25,8 @@
   .sq { width:44px; height:44px; display:flex; align-items:center; justify-content:center; font-size:13px; line-height:1; }
   .dom.big .sq { width:62px; height:62px; font-size:17px; }
   /* camera */
-  #cam { position:relative; width:100%; background:#000; border-radius:10px; overflow:hidden; }
+  #cam { position:relative; width:100%; margin:0 auto; background:#000; border-radius:10px; overflow:hidden; }
+  .sticky { position:sticky; bottom:calc(env(safe-area-inset-bottom) + 10px); z-index:3; box-shadow:0 0 0 6px var(--bg), 0 -10px 18px 6px var(--bg); }
   #cam video, #cam img { display:block; width:100%; height:auto; }
   .slot { position:absolute; border:3px solid var(--accent); border-radius:6px; box-shadow:0 0 0 2000px #0000; }
   .slot::after { content:''; position:absolute; left:50%; top:0; bottom:0; border-left:2px dashed #ffd34daa; }
@@ -61,7 +62,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const h = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'style') e.style.cssText = v; else if (v !== false && v != null) e.setAttribute(k, v); }
   for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(k)); return e; };
-const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v2';
+const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v3';
 const crowns = n => Array.from({ length: n }, () => { const s = document.createElement('span'); s.style.display = 'contents';
   s.innerHTML = '<svg class="crown" viewBox="0 0 20 16"><path d="M1.5 15h17l1-11-5 4-4.5-7.5L5.5 8l-5-4z" fill="#ffd34d" stroke="#4a3200" stroke-width="1.6" stroke-linejoin="round"/></svg>'; return s; });
 const tileName = t => [t.a, t.b].map(x => KD.NAMES[x.t] + '*'.repeat(x.c)).join(' + ');
@@ -106,11 +107,11 @@ function snap() {
   navigator.mediaDevices?.getUserMedia?.({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } }).then(async s => {
     if (S.phase !== 'snap' || !cam.isConnected) { s.getTracks().forEach(t => t.stop()); return; }
     stream = s; video.srcObject = s; await video.play().catch(() => {});
-    const ready = () => { layoutSlots(cam, video.videoWidth, video.videoHeight); shoot.disabled = false; msg.textContent = `Fit each domino in a box, long side across. ${S.players} boxes, top to bottom in line order.`; };
+    const ready = () => { layoutSlots(cam, video.videoWidth, video.videoHeight); shoot.disabled = false; msg.textContent = 'Fit each domino in a box, long side across.'; };
     video.videoWidth ? ready() : video.addEventListener('loadedmetadata', ready, { once: true });
   }).catch(() => { msg.textContent = 'No camera access. Enter the dominoes by hand, or take a photo framed as tightly as you can.'; cam.style.display = 'none'; shoot.style.display = 'none'; })
     ?? (msg.textContent = 'No camera available in this browser. Enter the dominoes by hand.', cam.style.display = 'none', shoot.style.display = 'none');
-  return h('div', {}, heldCard(), cam, msg, shoot,
+  return h('div', {}, heldCard(), msg, cam, shoot,
     h('div', { class: 'row', style: 'margin-top:10px' },
       h('button', { class: 'small', onclick: () => { S.line = Array.from({ length: S.players }, () => ({ id: null, taken: false, cands: [] })); S.phase = 'confirm'; render(); } }, 'Enter by hand'),
       h('button', { class: 'small', onclick: () => file.click() }, 'Use a photo'), file));
@@ -121,6 +122,7 @@ function stopCam() { if (stream) { stream.getTracks().forEach(t => t.stop()); st
 function layoutSlots(cam, vw, vh) { const n = S.players; let w = 0.66 * vw, hh = w / 2, gap = 0.15 * hh, total = n * hh + (n - 1) * gap;
   if (total > 0.92 * vh) { const k = 0.92 * vh / total; w *= k; hh *= k; gap *= k; total *= k; }
   slots = Array.from({ length: n }, (_, i) => ({ x: (vw - w) / 2, y: (vh - total) / 2 + i * (hh + gap), w, h: hh }));
+  cam.style.width = `min(100%, calc((100dvh - 300px) * ${vw / vh}))`;
   cam.querySelectorAll('.slot').forEach(e => e.remove());
   for (const s of slots) cam.append(h('div', { class: 'slot', style: `left:${100 * s.x / vw}%;top:${100 * s.y / vh}%;width:${100 * s.w / vw}%;height:${100 * s.h / vh}%` })); }
 function readFrame(src, vw, vh) {
@@ -164,7 +166,7 @@ function confirmScreen() {
   const ok = S.line.every(l => l.id != null) && S.line.some(l => !l.taken);
   return h('div', { class: 'stack' }, h('h2', {}, 'Is this the line?'),
     h('p', { class: 'dim' }, 'Tap a domino to correct it. Mark the ones another player has already claimed as Taken.'), ...items,
-    h('button', { class: 'primary', disabled: ok ? null : '', onclick: () => { S.phase = 'advice'; S.adv = null; render(); } }, 'Get advice'),
+    h('button', { class: 'primary sticky', disabled: ok ? null : '', onclick: () => { S.phase = 'advice'; S.adv = null; render(); } }, 'Get advice'),
     h('div', { class: 'row' }, h('button', { class: 'small', onclick: () => { S.phase = 'snap'; render(); } }, 'Retake'),
       lastCapture ? h('button', { class: 'small', onclick: debugReport }, 'Debug report') : null));
 }
@@ -198,7 +200,7 @@ function advice() {
       out.append(h('div', { class: 'lineitem' + (l.taken ? ' taken' : '') + (pick ? ' pick' : ''), onclick: () => { if (!l.taken) { A.pick = l.id; render(); } } },
         domEl(t, pick ? 'big' : ''), h('div', { class: 'grow' }, pick ? h('span', { class: 'tag' }, '← PICK') : h('span', { class: 'dim' }, l.taken ? 'taken' : 'tap if you picked this instead')))); });
   }
-  out.append(h('button', { class: 'primary', disabled: A.editing ? '' : null, onclick: commit }, lastTurn ? 'Done: show final score' : 'Done: next turn'));
+  out.append(h('button', { class: 'primary sticky', disabled: A.editing ? '' : null, onclick: commit }, lastTurn ? 'Done: show final score' : 'Done: next turn'));
   return out;
 }
 function commit() { const A = S.adv; snapshot();
