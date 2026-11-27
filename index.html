@@ -61,7 +61,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const h = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'style') e.style.cssText = v; else if (v !== false && v != null) e.setAttribute(k, v); }
   for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(k)); return e; };
-const ROUNDS = 12, KEY = 'kingdomino-helper-v1';
+const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v2';
 const crowns = n => Array.from({ length: n }, () => { const s = document.createElement('span'); s.style.display = 'contents';
   s.innerHTML = '<svg class="crown" viewBox="0 0 20 16"><path d="M1.5 15h17l1-11-5 4-4.5-7.5L5.5 8l-5-4z" fill="#ffd34d" stroke="#4a3200" stroke-width="1.6" stroke-linejoin="round"/></svg>'; return s; });
 const tileName = t => [t.a, t.b].map(x => KD.NAMES[x.t] + '*'.repeat(x.c)).join(' + ');
@@ -69,7 +69,7 @@ const domEl = (t, cls = '', flip = false) => { const [x, y] = flip ? [t.b, t.a] 
   return h('span', { class: 'dom ' + cls }, h('span', { class: 'sq t' + x.t }, crowns(x.c)), h('span', { class: 'sq t' + y.t }, crowns(y.c))); };
 
 // ---------------- state ----------------
-let S = null, stream = null, slots = [];
+let S = null, stream = null, slots = [], lastCapture = null;
 const fresh = players => ({ players, round: 1, t: Array.from(KD.newBoard().t), c: Array(81).fill(0), held: null, counts: KD.TYPES.map(t => t.n), phase: 'snap', line: [], history: [] });
 const board = () => ({ t: Int8Array.from(S.t), c: Int8Array.from(S.c) });
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
@@ -89,7 +89,7 @@ const score = () => KD.finalScore(board());
 
 function home() { const saved = load(); let players = 4;
   const pb = n => h('button', { class: n === players ? 'on' : '', onclick: e => { players = n; e.target.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === e.target)); } }, n + ' players');
-  return h('div', { class: 'stack' }, h('h1', {}, 'Kingdomino helper'),
+  return h('div', { class: 'stack' }, h('h1', {}, 'Kingdomino helper ', h('span', { class: 'dim' }, VERSION)),
     h('p', { class: 'dim' }, 'On your turn: snap the line of dominoes, fix anything it misread, then it shows where to place the domino you hold and which one to pick. 5×5 kingdom, castle-in-the-middle and full-grid bonuses on.'),
     h('div', { class: 'row' }, pb(3), pb(4)),
     h('button', { class: 'primary', onclick: () => { S = fresh(players); save(); render(); } }, 'Start new game'),
@@ -103,7 +103,7 @@ function snap() {
   const shoot = h('button', { class: 'primary', disabled: '', onclick: () => readFrame(video, video.videoWidth, video.videoHeight) }, 'Read dominoes');
   const file = h('input', { type: 'file', accept: 'image/*', capture: 'environment', style: 'display:none', onchange: async e => { const f = e.target.files[0]; if (!f) return;
     const im = new Image(); im.src = URL.createObjectURL(f); await im.decode(); layoutSlots(cam, im.naturalWidth, im.naturalHeight); readFrame(im, im.naturalWidth, im.naturalHeight); } });
-  navigator.mediaDevices?.getUserMedia?.({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } }).then(async s => {
+  navigator.mediaDevices?.getUserMedia?.({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } }).then(async s => {
     if (S.phase !== 'snap' || !cam.isConnected) { s.getTracks().forEach(t => t.stop()); return; }
     stream = s; video.srcObject = s; await video.play().catch(() => {});
     const ready = () => { layoutSlots(cam, video.videoWidth, video.videoHeight); shoot.disabled = false; msg.textContent = `Fit each domino in a box, long side across. ${S.players} boxes, top to bottom in line order.`; };
@@ -124,15 +124,35 @@ function layoutSlots(cam, vw, vh) { const n = S.players; let w = 0.66 * vw, hh =
   cam.querySelectorAll('.slot').forEach(e => e.remove());
   for (const s of slots) cam.append(h('div', { class: 'slot', style: `left:${100 * s.x / vw}%;top:${100 * s.y / vh}%;width:${100 * s.w / vw}%;height:${100 * s.h / vh}%` })); }
 function readFrame(src, vw, vh) {
-  const tmp = document.createElement('canvas'); tmp.width = 120; tmp.height = 120; const g = tmp.getContext('2d', { willReadFrequently: true });
-  const thumb = document.createElement('canvas'); thumb.width = 192; thumb.height = 96; const tg = thumb.getContext('2d');
-  const counts = S.counts.slice();
-  S.line = slots.map(s => { const f = [0, 1].map(k => { g.drawImage(src, s.x + k * s.w / 2, s.y, s.w / 2, s.h, 0, 0, 120, 120); return KD.features(g.getImageData(0, 0, 120, 120).data, 120, 120); });
-    tg.drawImage(src, s.x, s.y, s.w, s.h, 0, 0, 192, 96);
+  const Q = 160, tmp = document.createElement('canvas'); tmp.width = Q; tmp.height = Q; const g = tmp.getContext('2d', { willReadFrequently: true });
+  const cv = (w, hh) => { const c = document.createElement('canvas'); c.width = w; c.height = hh; return c; };
+  const thumb = cv(192, 96), hi = cv(480, 240), fr = cv(480, Math.round(480 * vh / vw));
+  fr.getContext('2d').drawImage(src, 0, 0, fr.width, fr.height);
+  const counts = S.counts.slice(); lastCapture = { frame: fr, size: vw + 'x' + vh, slots: [] };
+  S.line = slots.map(s => { const f = [0, 1].map(k => { g.drawImage(src, s.x + k * s.w / 2, s.y, s.w / 2, s.h, 0, 0, Q, Q); return KD.features(g.getImageData(0, 0, Q, Q).data, Q, Q); });
+    thumb.getContext('2d').drawImage(src, s.x, s.y, s.w, s.h, 0, 0, 192, 96);
+    const big = cv(480, 240); big.getContext('2d').drawImage(src, s.x, s.y, s.w, s.h, 0, 0, 480, 240);
     const m = KD.matchTile(f[0], f[1], counts); const top = m[0]; if (top) counts[top.type.id]--;
+    lastCapture.slots.push({ big, f, read: top ? top.type.id : null, costs: m.slice(0, 3).map(x => tileName(x.type) + ' ' + x.cost.toFixed(2)) });
     return { id: top ? top.type.id : null, taken: false, cands: m.slice(0, 6).map(x => x.type.id), crop: thumb.toDataURL('image/jpeg', 0.6) }; });
   S.phase = 'confirm'; render();
 }
+// One image with everything needed to diagnose a misread: the crops, what was read, what you corrected it to, and the numbers.
+function debugReport() { const L = lastCapture, n = L.slots.length, c = document.createElement('canvas'); c.width = 1000; c.height = Math.max(20 + n * 310, 60 + L.frame.height);
+  const g = c.getContext('2d'); g.fillStyle = '#111'; g.fillRect(0, 0, c.width, c.height); g.font = '15px monospace'; g.textBaseline = 'top';
+  const fmt = f => 'WFAGSM'.split('').map((ch, t) => ch + Math.round(f.raw[t] * 100)).join(' ') + ' crowns ' + f.crowns.count + ' ' + JSON.stringify(f.crowns.blobs.map(b => [b.bw, b.bh, b.area, b.n]));
+  L.slots.forEach((s, i) => { const y = 10 + i * 310, now = S.line[i] && S.line[i].id; g.drawImage(s.big, 10, y);
+    g.fillStyle = s.read === now ? '#8f8' : '#f88'; g.fillText(`READ ${s.read == null ? '-' : tileName(KD.TYPES[s.read])}   TRUTH ${now == null ? '-' : tileName(KD.TYPES[now])}`, 10, y + 244);
+    g.fillStyle = '#ccc'; g.fillText(('L ' + fmt(s.f[0])).slice(0, 108), 10, y + 262); g.fillText(('R ' + fmt(s.f[1])).slice(0, 108), 10, y + 278); });
+  g.fillStyle = '#ccc'; g.fillText(`${VERSION} frame ${L.size}`, 510, 10); g.drawImage(L.frame, 510, 34);
+  g.strokeStyle = '#ffd34d'; g.lineWidth = 2; const k = L.frame.width / +L.size.split('x')[0]; slots.forEach(s => g.strokeRect(510 + s.x * k, 34 + s.y * k, s.w * k, s.h * k));
+  const sheet = $('#sheet'); sheet.innerHTML = ''; const url = c.toDataURL('image/png');
+  const share = async () => { const blob = await new Promise(r => c.toBlob(r, 'image/png')); const file = new File([blob], 'kingdomino-debug.png', { type: 'image/png' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file] }).catch(() => {}); else h('a', { href: url, download: 'kingdomino-debug.png' }).click(); };
+  sheet.append(h('div', { class: 'bar' }, h('b', {}, 'Debug report'), h('button', { class: 'small', onclick: () => $('#modal').classList.remove('show') }, 'Close')),
+    h('p', { class: 'dim' }, 'Correct the dominoes first so TRUTH is right. Then share or save this image and send it over.'),
+    h('button', { class: 'primary', onclick: share }, 'Share / save image'), h('img', { src: url, style: 'width:100%;margin-top:10px;border-radius:8px' }));
+  $('#modal').classList.add('show'); }
 
 // ----- 2. confirm -----
 function remaining(exceptIndex) { const c = S.counts.slice(); S.line.forEach((l, i) => { if (i !== exceptIndex && l.id != null) c[l.id]--; }); return c; }
@@ -145,7 +165,8 @@ function confirmScreen() {
   return h('div', { class: 'stack' }, h('h2', {}, 'Is this the line?'),
     h('p', { class: 'dim' }, 'Tap a domino to correct it. Mark the ones another player has already claimed as Taken.'), ...items,
     h('button', { class: 'primary', disabled: ok ? null : '', onclick: () => { S.phase = 'advice'; S.adv = null; render(); } }, 'Get advice'),
-    h('button', { class: 'small', onclick: () => { S.phase = 'snap'; render(); } }, 'Retake'));
+    h('div', { class: 'row' }, h('button', { class: 'small', onclick: () => { S.phase = 'snap'; render(); } }, 'Retake'),
+      lastCapture ? h('button', { class: 'small', onclick: debugReport }, 'Debug report') : null));
 }
 function picker(i) { const counts = remaining(i), l = S.line[i], sheet = $('#sheet'); sheet.innerHTML = '';
   const choose = id => { l.id = id; $('#modal').classList.remove('show'); render(); };

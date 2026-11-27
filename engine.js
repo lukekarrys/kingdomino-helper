@@ -91,27 +91,36 @@ const KD = (() => {
   // Features of one half-domino: rgba pixels of the half (w x h). Terrain votes come from the inner part
   // (tolerates sloppy framing); crown-coloured pixels are counted over the whole half (crowns sit in a corner).
   function features(data, w, h) {
-    const votes = [0, 0, 0, 0, 0, 0]; let inner = 0, red = 0;
+    const votes = [0, 0, 0, 0, 0, 0], mask = new Uint8Array(w * h); let inner = 0;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const k = 4 * (y * w + x); const [H, Sx, V] = hsv(data[k], data[k + 1], data[k + 2]);
-      if (H >= 5 && H <= 30 && Sx > 0.6 && V > 0.8) red++;
+      if ((H <= 16 || H >= 345) && Sx >= 0.6 && V >= 0.62) mask[y * w + x] = 1;      // the red band at the foot of a crown badge
       if (x < w * 0.12 || x > w * 0.88 || y < h * 0.12 || y > h * 0.88) continue;
       inner++;
       if (V < 0.25) votes[M]++;
       else if (H >= 170 && H <= 260 && Sx > 0.25) votes[A]++;
-      else if (H >= 42 && H < 160) votes[Sx > 0.62 && V > 0.4 ? G : F]++;
+      else if (H >= 42 && H < 160) votes[(H < 78 && Sx > 0.4 && V > 0.45) || (Sx > 0.62 && V > 0.4) ? G : F]++;
       else if (H >= 12 && H < 42) { if (H >= 24 && Sx > 0.68 && V > 0.58) votes[W]++; else if (Sx > 0.3) votes[S] += 0.5; } }
     const tot = votes.reduce((a, c) => a + c, 0) || 1;
-    return { p: votes.map(v => v / tot), raw: votes.map(v => v / (inner || 1)), red: 1000 * red / (w * h) };
+    return { p: votes.map(v => v / tot), raw: votes.map(v => v / (inner || 1)), crowns: countCrowns(mask, w, h) };
   }
-  const clamp01 = x => Math.max(0, Math.min(1, x));
-  function halfCost(f, t, c) {
-    let est;                                   // estimated crowns if this half really is terrain t
-    if (t === W) est = clamp01((0.62 - f.raw[W]) / 0.25);          // crowned wheat always shows a mill covering the field
-    else if (t === F) est = clamp01(f.red / 3.5);
-    else if (t === A) est = Math.max(clamp01(f.red / 3.5), clamp01((0.55 - f.raw[A]) / 0.12));
-    else est = Math.min(MAXCROWN[t], f.red / 4.7);
-    return (1 - f.p[t]) + 0.5 * Math.abs(c - est);
+  // Crowns = small, wide, solid red blobs. Balloons, roofs and squid are the wrong size or shape.
+  function countCrowns(mask, w, h) {
+    const raw = mask; mask = new Uint8Array(w * h);                  // grow by one pixel so a speckled band stays one blob
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x;
+      if (raw[i] || raw[i - 1] || raw[i + 1] || raw[i - w] || raw[i + w]) mask[i] = 1; }
+    const seen = new Uint8Array(w * h), stack = []; let count = 0; const blobs = [];
+    for (let s = 0; s < w * h; s++) { if (!mask[s] || seen[s]) continue;
+      let x0 = w, x1 = 0, y0 = h, y1 = 0, area = 0; stack.push(s); seen[s] = 1;
+      while (stack.length) { const i = stack.pop(), x = i % w, y = (i / w) | 0; area++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const n = ny * w + nx; if (mask[n] && !seen[n]) { seen[n] = 1; stack.push(n); } } }
+      const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      const ok = area >= 0.0012 * w * h && bw >= 0.07 * w && bw <= 0.62 * w && bh >= 0.03 * h && bh <= 0.2 * h && bw / bh >= 0.95 && area / (bw * bh) >= 0.4;
+      const n = ok ? Math.max(1, Math.round(bw / (0.2 * w))) : 0; count += n;
+      if (area >= 0.0006 * w * h) blobs.push({ x0, y0, bw, bh, area, n }); }
+    return { count, blobs };
   }
+  function halfCost(f, t, c) { return (1 - f.p[t]) + 0.6 * Math.abs(c - Math.min(MAXCROWN[t], f.crowns.count)); }
   // Rank the tile types that are still unseen (counts[id] > 0) by how well they match the two halves.
   function matchTile(fa, fb, counts) {
     return TYPES.filter(t => counts[t.id] > 0).map(t => ({ type: t,
