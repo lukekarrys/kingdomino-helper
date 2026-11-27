@@ -62,7 +62,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const h = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'style') e.style.cssText = v; else if (v !== false && v != null) e.setAttribute(k, v); }
   for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(k)); return e; };
-const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v5';
+const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v6';
 const crowns = n => Array.from({ length: n }, () => { const s = document.createElement('span'); s.style.display = 'contents';
   s.innerHTML = '<svg class="crown" viewBox="0 0 20 16"><path d="M1.5 15h17l1-11-5 4-4.5-7.5L5.5 8l-5-4z" fill="#ffd34d" stroke="#4a3200" stroke-width="1.6" stroke-linejoin="round"/></svg>'; return s; });
 const tileName = t => [t.a, t.b].map(x => KD.NAMES[x.t] + '*'.repeat(x.c)).join(' + ');
@@ -72,7 +72,7 @@ const domEl = (t, cls = '', flip = false) => { const [x, y] = flip ? [t.b, t.a] 
 // ---------------- state ----------------
 let S = null, stream = null, slots = [], lastCapture = null;
 // Colour calibration: learned from dominoes you confirm, kept across games (lighting rarely changes mid-evening).
-const CKEY = 'kingdomino-helper-colours', LKEY = 'kingdomino-helper-lens';
+const CKEY = 'kingdomino-helper-colours', LKEY = 'kingdomino-helper-main-lens';
 let lensId = null, lensLabel = '';
 let model = (() => { try { return JSON.parse(localStorage.getItem(CKEY)) || { learned: {} }; } catch (e) { return { learned: {} }; } })();
 const saveModel = () => { try { localStorage.setItem(CKEY, JSON.stringify(model)); } catch (e) {} };
@@ -110,7 +110,6 @@ function snap() {
   const shoot = h('button', { class: 'primary', disabled: '', onclick: () => readFrame(video, video.videoWidth, video.videoHeight) }, 'Read dominoes');
   const file = h('input', { type: 'file', accept: 'image/*', capture: 'environment', style: 'display:none', onchange: async e => { const f = e.target.files[0]; if (!f) return;
     const im = new Image(); im.src = URL.createObjectURL(f); await im.decode(); layoutSlots(cam, im.naturalWidth, im.naturalHeight); readFrame(im, im.naturalWidth, im.naturalHeight); } });
-  const lensBtn = h('button', { class: 'small', style: 'display:none', onclick: () => { if (lenses.length < 2) return; const i = lenses.findIndex(d => d.deviceId === lensId); start(lenses[(i + 1) % lenses.length].deviceId); } }, 'Lens');
   let lenses = [];
   const fail = text => { msg.textContent = text; cam.style.display = 'none'; shoot.style.display = 'none'; };
   // Lock to one physical lens. The default rear camera on multi-lens iPhones is a virtual one that jumps to the
@@ -125,16 +124,14 @@ function snap() {
     const back = all.filter(d => /back|rear|environment/i.test(d.label)); lenses = back.length ? back : all;
     if (!deviceId) { const main = lenses.find(d => /^back camera$/i.test(d.label.trim()));          // first run: prefer the plain main lens
       if (main && main.deviceId !== lensId) { s.getTracks().forEach(t => t.stop()); localStorage.setItem(LKEY, main.deviceId); return start(main.deviceId); } }
-    else localStorage.setItem(LKEY, deviceId);
     stream = s; video.srcObject = s; await video.play().catch(() => {});
-    lensBtn.style.display = lenses.length > 1 ? '' : 'none'; lensBtn.textContent = 'Lens: ' + (lensLabel || 'default');
     const ready = () => { layoutSlots(cam, video.videoWidth, video.videoHeight); shoot.disabled = false; msg.textContent = 'Fit each domino in a box, long side across.'; };
     video.videoWidth ? ready() : video.addEventListener('loadedmetadata', ready, { once: true }); }
   if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) start(localStorage.getItem(LKEY)); else fail('No camera available in this browser. Enter the dominoes by hand.');
   return h('div', {}, heldCard(), msg, cam, shoot,
     h('div', { class: 'row', style: 'margin-top:10px' },
       h('button', { class: 'small', onclick: () => { lastCapture = null; S.line = Array.from({ length: S.players }, () => ({ id: null, taken: false, cands: [] })); S.phase = 'confirm'; render(); } }, 'Enter by hand'),
-      h('button', { class: 'small', onclick: () => file.click() }, 'Use a photo'), lensBtn, file));
+      h('button', { class: 'small', onclick: () => file.click() }, 'Use a photo'), file));
 }
 const heldCard = () => S.held == null ? null : h('p', { class: 'dim' }, 'You are holding: ', domEl(KD.TYPES[S.held]));
 function stopCam() { if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } }
