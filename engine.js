@@ -53,35 +53,102 @@ const KD = (() => {
     return { base, centred, full, total: base + (centred ? 10 : 0) + (full ? 5 : 0), regs }; }
 
   // ---------- strategy ----------
+  // Tunable weights of the position evaluation (tuned by self-play, see test/tune.js).
+  const WEIGHTS = { open: 0.25, cap: 2, plain: 0.15, centre: 10, dead: 2, harmony: 5, discard: 3 };
+  const _seen = new Uint8Array(N * N), _stack = new Int16Array(N * N), _mark = new Int32Array(N * N); let _stamp = 0;
+  // Fast official total: regions + 10 castle in the middle + 5 full grid.
+  function totalScore(b) { const t = b.t, c = b.c; _seen.fill(0); let total = 0, filled = 0, r0 = N, r1 = -1, c0 = N, c1 = -1;
+    for (let s = 0; s < N * N; s++) { const ts = t[s]; if (ts === EMPTY) continue; filled++;
+      const r = (s / N) | 0, q = s % N; if (r < r0) r0 = r; if (r > r1) r1 = r; if (q < c0) c0 = q; if (q > c1) c1 = q;
+      if (_seen[s] || ts === CASTLE) continue; let sp = 0, size = 0, cr = 0; _stack[sp++] = s; _seen[s] = 1;
+      while (sp) { const x = _stack[--sp]; size++; cr += c[x]; const nb = NB[x]; for (let k = 0; k < nb.length; k++) { const n = nb[k]; if (!_seen[n] && t[n] === ts) { _seen[n] = 1; _stack[sp++] = n; } } }
+      total += size * cr; }
+    if (r0 === MID - 2 && r1 === MID + 2 && c0 === MID - 2 && c1 === MID + 2) total += 10;
+    return total + (filled === 25 ? 5 : 0); }
   // Value of a position = points already scored + what the bonuses are still worth + room for crowned regions to grow.
-  function evaluate(b) {
-    const regs = regions(b), bb = bbox(b), w = windowOf(b); let v = 0;
-    const inWin = i => { const r = (i / N) | 0, q = i % N; return r >= w.r0 && r < w.r0 + 5 && q >= w.c0 && q < w.c0 + 5; };
-    for (const r of regs) { v += r.score; const open = new Set();
-      for (const x of r.cells) for (const n of NB[x]) if (b.t[n] === EMPTY && inWin(n)) open.add(n);
-      v += r.crowns ? 0.5 * r.crowns * Math.min(open.size, 3) : (open.size ? 0.15 * r.cells.length : 0); }
-    if (isCentred(bb)) v += 10;
-    // squares that can no longer be covered by a domino: each costs a square, and any one of them costs Harmony
-    const seen = new Uint8Array(N * N); let dead = 0;
-    for (let s = 0; s < N * N; s++) { if (seen[s] || b.t[s] !== EMPTY || !inWin(s)) continue;
-      const comp = [s]; seen[s] = 1; for (let k = 0; k < comp.length; k++) for (const n of NB[comp[k]]) if (!seen[n] && b.t[n] === EMPTY && inWin(n)) { seen[n] = 1; comp.push(n); }
-      if (comp.length % 2) dead++; }
-    v += dead ? -2 * dead : 5;
-    return v;
+  function evaluate(b, wt = WEIGHTS) { const t = b.t, c = b.c; _seen.fill(0); let v = 0, r0 = N, r1 = -1, c0 = N, c1 = -1;
+    for (let s = 0; s < N * N; s++) if (t[s] !== EMPTY) { const r = (s / N) | 0, q = s % N; if (r < r0) r0 = r; if (r > r1) r1 = r; if (q < c0) c0 = q; if (q > c1) c1 = q; }
+    const w0 = Math.min(r0, Math.max(MID - 2, r1 - 4)), q0 = Math.min(c0, Math.max(MID - 2, c1 - 4));
+    const inWin = i => { const r = (i / N) | 0, q = i % N; return r >= w0 && r < w0 + 5 && q >= q0 && q < q0 + 5; };
+    for (let s = 0; s < N * N; s++) { const ts = t[s]; if (_seen[s] || ts < 0 || ts === CASTLE) continue;
+      let sp = 0, size = 0, cr = 0, open = 0; const stamp = ++_stamp; _stack[sp++] = s; _seen[s] = 1;
+      while (sp) { const x = _stack[--sp]; size++; cr += c[x]; const nb = NB[x];
+        for (let k = 0; k < nb.length; k++) { const n = nb[k]; if (t[n] === ts) { if (!_seen[n]) { _seen[n] = 1; _stack[sp++] = n; } }
+          else if (t[n] === EMPTY && _mark[n] !== stamp && inWin(n)) { _mark[n] = stamp; open++; } } }
+      v += size * cr + (cr ? wt.open * cr * Math.min(open, wt.cap) : (open ? wt.plain * size : 0)); }
+    if (r0 >= MID - 2 && r1 <= MID + 2 && c0 >= MID - 2 && c1 <= MID + 2) v += wt.centre;
+    // squares that can no longer be covered by a domino: each costs a square, and any one of them costs the full-grid bonus
+    let dead = 0;
+    for (let s = 0; s < N * N; s++) { if (_seen[s] || t[s] !== EMPTY || !inWin(s)) continue; let sp = 0, size = 0; _stack[sp++] = s; _seen[s] = 1;
+      while (sp) { const x = _stack[--sp]; size++; const nb = NB[x]; for (let k = 0; k < nb.length; k++) { const n = nb[k]; if (!_seen[n] && t[n] === EMPTY && inWin(n)) { _seen[n] = 1; _stack[sp++] = n; } } }
+      if (size & 1) dead++; }
+    return v + (dead ? -wt.dead * dead : wt.harmony);
   }
-  const bestAfter = (b, tile) => { let best = evaluate(b) - 3, bp = null;   // -3: being forced to discard
-    for (const p of placements(b, tile)) { const v = evaluate(place(b, tile, p)); if (v > best) { best = v; bp = p; } } return { v: best, p: bp }; };
+  const bestAfter = (b, tile, wt = WEIGHTS) => { let best = evaluate(b, wt) - wt.discard, bp = null;   // being forced to discard
+    for (const p of placements(b, tile)) { const v = evaluate(place(b, tile, p), wt); if (v > best) { best = v; bp = p; } } return { v: best, p: bp }; };
+  // One-domino look-ahead (the first version of the advice; now the baseline and the shortlist generator).
   // held: tile type to place now (or null). available: tile types still free to pick (may be empty on the last turn).
-  // Returns { place: {i,j} | null, mustDiscard, pick: type | null, pickPlace: where the pick would go next turn }.
-  function advise(b, held, available) {
+  function advise(b, held, available, wt = WEIGHTS) {
     const firstMoves = held ? placements(b, held).map(p => ({ p, b: place(b, held, p) })) : [];
     const mustDiscard = !!held && firstMoves.length === 0;
     if (!firstMoves.length) firstMoves.push({ p: null, b });
     let best = null;
     for (const m of firstMoves) {
-      if (!available.length) { const v = evaluate(m.b); if (!best || v > best.v) best = { v, place: m.p, pick: null, pickPlace: null }; continue; }
-      for (const t of available) { const a = bestAfter(m.b, t); if (!best || a.v > best.v) best = { v: a.v, place: m.p, pick: t, pickPlace: a.p }; } }
+      if (!available.length) { const v = evaluate(m.b, wt); if (!best || v > best.v) best = { v, place: m.p, pick: null, pickPlace: null }; continue; }
+      for (const t of available) { const a = bestAfter(m.b, t, wt); if (!best || a.v > best.v) best = { v: a.v, place: m.p, pick: t, pickPlace: a.p }; } }
     return { ...best, mustDiscard };
+  }
+
+  // ---------- look-ahead: simulate the rest of the game ----------
+  const rngFrom = seed => () => { seed = (seed + 0x6D2B79F5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
+  const tileCrowns = id => TYPES[id].a.c + TYPES[id].b.c;
+  // Players who choose before us take a domino; crowned ones go first more often. OPP = how strongly.
+  function oppTake(line, rng, opp) { let tot = 0; for (const id of line) tot += 1 + opp * tileCrowns(id);
+    let x = rng() * tot; for (let i = 0; i < line.length; i++) { x -= 1 + opp * tileCrowns(line[i]); if (x <= 0) { line.splice(i, 1); return; } } line.pop(); }
+  // Best official total reachable by placing `tile` now (or discarding it).
+  function bestTotal(b, tile) { let best = totalScore(b); for (const p of placements(b, tile)) { const v = totalScore(place(b, tile, p)); if (v > best) best = v; } return best; }
+  // Play the remaining `lines` rounds quickly: random lines from the unseen pool, `k` players choosing before us
+  // (k = position of our last pick in its line), greedy placement and pick. Returns the final official total.
+  function rollout(b, held, k, pool, lines, players, rng, wt, opp) {
+    for (let L = 0; L < lines && pool.length >= players; L++) { const line = [];
+      for (let i = 0; i < players; i++) { const j = (rng() * pool.length) | 0; line.push(pool[j]); pool[j] = pool[pool.length - 1]; pool.pop(); }
+      line.sort((x, y) => x - y); const orig = line.slice();
+      for (let i = 0; i < k; i++) oppTake(line, rng, opp);
+      if (held) { let bv = -1e9, bb = null; for (const p of placements(b, held)) { const nb = place(b, held, p), v = evaluate(nb, wt); if (v > bv) { bv = v; bb = nb; } } if (bb) b = bb; }
+      let pv = -1e9, pick = line[0]; for (let i = 0; i < line.length; i++) { if (i && line[i] === line[i - 1]) continue; const v = bestAfter(b, TYPES[line[i]], wt).v; if (v > pv) { pv = v; pick = line[i]; } }
+      held = TYPES[pick]; k = orig.indexOf(pick); }
+    return held ? bestTotal(b, held) : totalScore(b);
+  }
+  // Best official total when we still place `tile`, then pick one of `avail` and place that too (the last full round).
+  function bestLastRound(b, tile, avail) { const boards = tile ? placements(b, tile).map(p => place(b, tile, p)) : []; if (!boards.length) boards.push(b);
+    let best = -1; for (const nb of boards) for (let i = 0; i < avail.length; i++) { if (i && avail[i] === avail[i - 1]) continue; const v = bestTotal(nb, TYPES[avail[i]]); if (v > best) best = v; } return best; }
+
+  const SEARCH = { K: 8, R: 60, opp: 3, seed: 1 };
+  // The advice. st = { board, held: type|null, line: [{id, taken}], counts: unseen copies per type (line excluded), round, players }.
+  // Returns { place, pick, pickPlace, mustDiscard, ev: expected final total, evByPick: {typeId: ev}, method }.
+  function advise2(st, opts = {}) { const o = { ...SEARCH, ...opts }, wt = o.weights || WEIGHTS, b = st.board, held = st.held;
+    const freeIds = [...new Set(st.line.filter(l => !l.taken).map(l => l.id))], free = freeIds.map(id => TYPES[id]), lines = 12 - st.round;
+    const firstMoves = held ? placements(b, held).map(p => ({ p, b: place(b, held, p) })) : [];
+    const mustDiscard = !!held && firstMoves.length === 0; if (!firstMoves.length) firstMoves.push({ p: null, b });
+    const finish = (best, method, evByPick = {}) => ({ place: best.m.p, pick: best.t || null, pickPlace: best.t ? bestAfter(best.m.b, best.t, wt).p : null, mustDiscard, ev: best.v, evByPick, method });
+    if (!free.length) { let best = null; for (const m of firstMoves) { const v = totalScore(m.b); if (!best || v > best.v) best = { m, t: null, v }; } return finish(best, 'exact'); }
+    if (lines <= 0) { let best = null; const evByPick = {};          // last pick of the game: try everything, exact
+      for (const m of firstMoves) for (const t of free) { const v = bestTotal(m.b, t); if (!(evByPick[t.id] >= v)) evByPick[t.id] = v; if (!best || v > best.v) best = { m, t, v }; }
+      return finish(best, 'exact', evByPick); }
+    // shortlist by one-domino look-ahead: the top K overall, plus the best placement for every pick
+    const cands = []; for (const m of firstMoves) for (const t of free) cands.push({ m, t, h: bestAfter(m.b, t, wt).v });
+    cands.sort((x, y) => y.h - x.h); const short = cands.slice(0, o.K); for (const t of free) if (!short.some(c => c.t === t)) short.push(cands.find(c => c.t === t));
+    const sorted = st.line.map(l => l.id).sort((x, y) => x - y), pool = []; st.counts.forEach((n, id) => { for (let i = 0; i < n; i++) pool.push(id); });
+    // One line left and few enough unseen dominoes (4 players: exactly the last four): go through every possible final line
+    // and answer each with the true best play, instead of sampling.
+    let combos = null; if (lines === 1 && pool.length >= st.players && pool.length <= 8) { combos = []; const n = pool.length, m = st.players;
+      (function rec(start, acc) { if (acc.length === m) { combos.push(acc.slice()); return; } for (let i = start; i < n; i++) { acc.push(pool[i]); rec(i + 1, acc); acc.pop(); } })(0, []); }
+    for (const c of short) { const k = sorted.indexOf(c.t.id); let sum = 0, n = 0;
+      if (combos) { const S = k ? Math.max(3, Math.ceil(60 / combos.length)) : 1; combos.forEach((line, ci) => { for (let s = 0; s < S; s++) { const avail = line.slice(), rng = rngFrom(o.seed * 7919 + ci * 31 + s); for (let i = 0; i < k; i++) oppTake(avail, rng, o.opp); sum += bestLastRound(c.m.b, c.t, avail); n++; } }); }
+      else for (let i = 0; i < o.R; i++) { sum += rollout(c.m.b, c.t, k, pool.slice(), lines, st.players, rngFrom(o.seed * 7919 + i), wt, o.opp); n++; }
+      c.v = sum / n; }
+    let best = short[0]; const evByPick = {}; for (const c of short) { if (c.v > best.v) best = c; if (!(evByPick[c.t.id] >= c.v)) evByPick[c.t.id] = c.v; }
+    return finish(best, combos ? 'all final lines' : 'simulation', evByPick);
   }
 
   // ---------- reading a photo ----------
@@ -156,6 +223,6 @@ const KD = (() => {
   }
 
   return { W, F, A, G, S, M, CASTLE, EMPTY, N, MID, CENTRE, NAMES, TYPES, NB, newBoard, clone, bbox, placements, place, regions,
-    finalScore, evaluate, advise, features, matchTile, windowOf, isCentred, dominant, learn, effective, readLine, DEFAULT_PROTOS };
+    finalScore, totalScore, evaluate, bestAfter, advise, advise2, rollout, rngFrom, WEIGHTS, SEARCH, features, matchTile, windowOf, isCentred, dominant, learn, effective, readLine, DEFAULT_PROTOS };
 })();
 if (typeof module !== 'undefined') module.exports = KD;

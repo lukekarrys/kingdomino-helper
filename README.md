@@ -8,5 +8,20 @@ Assumes 3 or 4 players, a 5×5 kingdom, and both bonus variants (castle in the m
 
 - `index.html`: the app.
 - `engine.js`: tiles, photo reading, rules, scoring and the strategy.
-- `test/sim.js`: plays simulated games to measure the strategy (`node test/sim.js`).
+- `test/arena.js`: full 4-player games with real turn order; seat 0 plays the agent under test against three opponents (`node test/par.js sim v6 25` runs it on 16 cores). `test/baseline-engine.js` is the first play-test strategy, kept as the yardstick.
+- `test/tune.js`: tunes the evaluation weights by self-play.
+- `test/sim.js`: older single-player simulation.
+
+## Strategy
+
+Each turn it shortlists moves with a one-domino look-ahead, then plays the rest of the game out many times from the dominoes not yet seen (modelling that the position of your pick decides when you choose next round) and takes the best average final score. The last pick and last placement are searched exactly.
+
+Seat 0 against three copies of the first play-test strategy, 4 players, both bonuses:
+
+| Seat 0 plays | Avg score | Win rate |
+|---|---|---|
+| most crowns, best immediate score | 33.6 | 1.5% |
+| first play-test version | 56 | 25% |
+| same, tuned weights | 59.2 | 32% |
+| look-ahead simulation (current) | 70.0 | 64% |
 - `solver/`: the proof that 128 is the best possible 5×5 score (`cd solver && ./run.sh`).
