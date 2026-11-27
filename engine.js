@@ -90,19 +90,46 @@ const KD = (() => {
     return [h, mx ? d / mx : 0, mx]; };
   // Features of one half-domino: rgba pixels of the half (w x h). Terrain votes come from the inner part
   // (tolerates sloppy framing); crown-coloured pixels are counted over the whole half (crowns sit in a corner).
-  function features(data, w, h) {
-    const votes = [0, 0, 0, 0, 0, 0], mask = new Uint8Array(w * h); let inner = 0;
+  // Terrain colours as (hue, saturation, value). The defaults suit warm indoor light; `learn` re-centres them on
+  // dominoes the player has confirmed, because room lighting and the camera's white balance move every colour.
+  const DEFAULT_PROTOS = [{ h: 35, s: 0.82, v: 0.73 }, { h: 92, s: 0.47, v: 0.37 }, { h: 205, s: 0.68, v: 0.60 }, { h: 58, s: 0.76, v: 0.58 }, { h: 25, s: 0.56, v: 0.53 }];
+  const HUE_TOL = [14, 26, 14, 14, 14];        // forest varies a lot in hue; it is told apart by being dull and dark
+  const colourDist = (h, s, v, p, t) => ((h - p.h) / HUE_TOL[t]) ** 2 + ((s - p.s) / 0.22) ** 2 + ((v - p.v) / 0.4) ** 2;
+  // model = { learned: { terrain: {h,s,v} } }. Terrains not yet learned follow the average drift of those that are.
+  function effective(model) { const L = (model && model.learned) || {}, ks = Object.keys(L); let dh = 0, ds = 0, dv = 0;
+    for (const k of ks) { dh += L[k].h - DEFAULT_PROTOS[k].h; ds += L[k].s - DEFAULT_PROTOS[k].s; dv += L[k].v - DEFAULT_PROTOS[k].v; }
+    if (ks.length) { dh /= ks.length; ds /= ks.length; dv /= ks.length; }
+    return DEFAULT_PROTOS.map((d, t) => L[t] || { h: d.h + dh, s: d.s + ds, v: d.v + dv }); }
+  // The dominant colour of a half: the busiest hue, averaged. Buildings and crowns fall outside it.
+  function dominant(data, w, h) { const bins = new Float32Array(72), px = [];
+    for (let y = Math.round(h * 0.12); y < h * 0.88; y++) for (let x = Math.round(w * 0.12); x < w * 0.88; x++) { const k = 4 * (y * w + x); const c = hsv(data[k], data[k + 1], data[k + 2]);
+      px.push(c); if (c[2] >= 0.25) bins[Math.floor(c[0] / 5)]++; }
+    let best = 0; for (let i = 0; i < 72; i++) if (bins[i] + bins[(i + 1) % 72] > bins[best] + bins[(best + 1) % 72]) best = i;
+    const mid = best * 5 + 5; let n = 0, sh = 0, ss = 0, sv = 0, dark = 0;
+    for (const [H, S_, V] of px) { if (V < 0.25) { dark++; continue; } if (Math.abs(H - mid) <= 12) { n++; sh += H; ss += S_; sv += V; } }
+    return { h: n ? sh / n : 0, s: n ? ss / n : 0, v: n ? sv / n : 0, frac: n / px.length, dark: dark / px.length }; }
+  // Teach the model what a confirmed tile's two halves look like. doms = [dominant(left), dominant(right)].
+  function learn(model, tile, doms) { const eff = effective(model);
+    const d = (dom, t) => t === M ? (dom.dark > 0.3 ? 0 : 3) : colourDist(dom.h, dom.s, dom.v, eff[t], t);
+    const straight = d(doms[0], tile.a.t) + d(doms[1], tile.b.t) <= d(doms[0], tile.b.t) + d(doms[1], tile.a.t);
+    [[doms[0], straight ? tile.a.t : tile.b.t], [doms[1], straight ? tile.b.t : tile.a.t]].forEach(([dom, t]) => {
+      if (t === M || dom.frac < 0.3) return; const old = model.learned[t];
+      model.learned[t] = old ? { h: old.h + 0.6 * (dom.h - old.h), s: old.s + 0.6 * (dom.s - old.s), v: old.v + 0.6 * (dom.v - old.v) } : { h: dom.h, s: dom.s, v: dom.v }; }); }
+
+  function features(data, w, h, model, shift = 0) {
+    const protos = effective(model).map(p => ({ h: p.h + shift, s: p.s, v: p.v })), votes = [0, 0, 0, 0, 0, 0], mask = new Uint8Array(w * h); let inner = 0;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const k = 4 * (y * w + x); const [H, Sx, V] = hsv(data[k], data[k + 1], data[k + 2]);
-      if ((H <= 16 || H >= 345) && Sx >= 0.6 && V >= 0.62) mask[y * w + x] = 1;      // the red band at the foot of a crown badge
+      if ((H <= 20 || H >= 345) && Sx >= 0.75 && V >= 0.4) mask[y * w + x] = 1;      // the red band at the foot of a crown badge
       if (x < w * 0.12 || x > w * 0.88 || y < h * 0.12 || y > h * 0.88) continue;
       inner++;
-      if (V < 0.25) votes[M]++;
-      else if (H >= 170 && H <= 260 && Sx > 0.25) votes[A]++;
-      else if (H >= 42 && H < 160) votes[(H < 78 && Sx > 0.4 && V > 0.45) || (Sx > 0.62 && V > 0.4) ? G : F]++;
-      else if (H >= 12 && H < 42) { if (H >= 24 && Sx > 0.68 && V > 0.58) votes[W]++; else if (Sx > 0.3) votes[S] += 0.5; } }
+      if (V < 0.25) { votes[M]++; continue; }
+      let bt = -1, bd = 4; for (let t = 0; t < 5; t++) { const d = colourDist(H, Sx, V, protos[t], t); if (d < bd) { bd = d; bt = t; } }
+      if (bt >= 0) votes[bt] += bt === S ? 0.5 : 1; }
     const tot = votes.reduce((a, c) => a + c, 0) || 1;
     return { p: votes.map(v => v / tot), raw: votes.map(v => v / (inner || 1)), crowns: countCrowns(mask, w, h) };
   }
+  // Read a whole line: halves = [[leftPixels, rightPixels], ...].
+  function readLine(halves, w, h, model) { return { feats: halves.map(pair => pair.map(d => features(d, w, h, model))) }; }
   // Crowns = small, wide, solid red blobs. Balloons, roofs and squid are the wrong size or shape.
   function countCrowns(mask, w, h) {
     const raw = mask; mask = new Uint8Array(w * h);                  // grow by one pixel so a speckled band stays one blob
@@ -116,7 +143,7 @@ const KD = (() => {
           const n = ny * w + nx; if (mask[n] && !seen[n]) { seen[n] = 1; stack.push(n); } } }
       const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
       const ok = area >= 0.0012 * w * h && bw >= 0.07 * w && bw <= 0.62 * w && bh >= 0.03 * h && bh <= 0.2 * h && bw / bh >= 0.95 && area / (bw * bh) >= 0.4;
-      const n = ok ? Math.max(1, Math.round(bw / (0.2 * w))) : 0; count += n;
+      const r = bw / w, n = !ok ? 0 : r <= 0.26 ? 1 : r >= 0.32 && r <= 0.5 ? 2 : r >= 0.52 ? 3 : 0; count += n;
       if (area >= 0.0006 * w * h) blobs.push({ x0, y0, bw, bh, area, n }); }
     return { count, blobs };
   }
@@ -129,6 +156,6 @@ const KD = (() => {
   }
 
   return { W, F, A, G, S, M, CASTLE, EMPTY, N, MID, CENTRE, NAMES, TYPES, NB, newBoard, clone, bbox, placements, place, regions,
-    finalScore, evaluate, advise, features, matchTile, windowOf, isCentred };
+    finalScore, evaluate, advise, features, matchTile, windowOf, isCentred, dominant, learn, effective, readLine, DEFAULT_PROTOS };
 })();
 if (typeof module !== 'undefined') module.exports = KD;

@@ -62,7 +62,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const h = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'style') e.style.cssText = v; else if (v !== false && v != null) e.setAttribute(k, v); }
   for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(k)); return e; };
-const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v3';
+const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v4';
 const crowns = n => Array.from({ length: n }, () => { const s = document.createElement('span'); s.style.display = 'contents';
   s.innerHTML = '<svg class="crown" viewBox="0 0 20 16"><path d="M1.5 15h17l1-11-5 4-4.5-7.5L5.5 8l-5-4z" fill="#ffd34d" stroke="#4a3200" stroke-width="1.6" stroke-linejoin="round"/></svg>'; return s; });
 const tileName = t => [t.a, t.b].map(x => KD.NAMES[x.t] + '*'.repeat(x.c)).join(' + ');
@@ -71,6 +71,10 @@ const domEl = (t, cls = '', flip = false) => { const [x, y] = flip ? [t.b, t.a] 
 
 // ---------------- state ----------------
 let S = null, stream = null, slots = [], lastCapture = null;
+// Colour calibration: learned from dominoes you confirm, kept across games (lighting rarely changes mid-evening).
+const CKEY = 'kingdomino-helper-colours';
+let model = (() => { try { return JSON.parse(localStorage.getItem(CKEY)) || { learned: {} }; } catch (e) { return { learned: {} }; } })();
+const saveModel = () => { try { localStorage.setItem(CKEY, JSON.stringify(model)); } catch (e) {} };
 const fresh = players => ({ players, round: 1, t: Array.from(KD.newBoard().t), c: Array(81).fill(0), held: null, counts: KD.TYPES.map(t => t.n), phase: 'snap', line: [], history: [] });
 const board = () => ({ t: Int8Array.from(S.t), c: Int8Array.from(S.c) });
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
@@ -94,6 +98,7 @@ function home() { const saved = load(); let players = 4;
     h('p', { class: 'dim' }, 'On your turn: snap the line of dominoes, fix anything it misread, then it shows where to place the domino you hold and which one to pick. 5×5 kingdom, castle-in-the-middle and full-grid bonuses on.'),
     h('div', { class: 'row' }, pb(3), pb(4)),
     h('button', { class: 'primary', onclick: () => { S = fresh(players); save(); render(); } }, 'Start new game'),
+    Object.keys(model.learned).length ? h('button', { class: 'small', onclick: () => { model = { learned: {} }; saveModel(); render(); } }, 'Reset colour calibration') : null,
     saved && saved.phase !== 'end' ? h('button', { style: 'width:100%', onclick: () => { S = saved; render(); } }, `Resume game (round ${Math.min(saved.round, ROUNDS)})`) : null);
 }
 
@@ -113,7 +118,7 @@ function snap() {
     ?? (msg.textContent = 'No camera available in this browser. Enter the dominoes by hand.', cam.style.display = 'none', shoot.style.display = 'none');
   return h('div', {}, heldCard(), msg, cam, shoot,
     h('div', { class: 'row', style: 'margin-top:10px' },
-      h('button', { class: 'small', onclick: () => { S.line = Array.from({ length: S.players }, () => ({ id: null, taken: false, cands: [] })); S.phase = 'confirm'; render(); } }, 'Enter by hand'),
+      h('button', { class: 'small', onclick: () => { lastCapture = null; S.line = Array.from({ length: S.players }, () => ({ id: null, taken: false, cands: [] })); S.phase = 'confirm'; render(); } }, 'Enter by hand'),
       h('button', { class: 'small', onclick: () => file.click() }, 'Use a photo'), file));
 }
 const heldCard = () => S.held == null ? null : h('p', { class: 'dim' }, 'You are holding: ', domEl(KD.TYPES[S.held]));
@@ -125,28 +130,34 @@ function layoutSlots(cam, vw, vh) { const n = S.players; let w = 0.66 * vw, hh =
   cam.style.width = `min(100%, calc((100dvh - 300px) * ${vw / vh}))`;
   cam.querySelectorAll('.slot').forEach(e => e.remove());
   for (const s of slots) cam.append(h('div', { class: 'slot', style: `left:${100 * s.x / vw}%;top:${100 * s.y / vh}%;width:${100 * s.w / vw}%;height:${100 * s.h / vh}%` })); }
+const Q = 160;
 function readFrame(src, vw, vh) {
-  const Q = 160, tmp = document.createElement('canvas'); tmp.width = Q; tmp.height = Q; const g = tmp.getContext('2d', { willReadFrequently: true });
+  const tmp = document.createElement('canvas'); tmp.width = Q; tmp.height = Q; const g = tmp.getContext('2d', { willReadFrequently: true });
   const cv = (w, hh) => { const c = document.createElement('canvas'); c.width = w; c.height = hh; return c; };
-  const thumb = cv(192, 96), hi = cv(480, 240), fr = cv(480, Math.round(480 * vh / vw));
-  fr.getContext('2d').drawImage(src, 0, 0, fr.width, fr.height);
-  const counts = S.counts.slice(); lastCapture = { frame: fr, size: vw + 'x' + vh, slots: [] };
-  S.line = slots.map(s => { const f = [0, 1].map(k => { g.drawImage(src, s.x + k * s.w / 2, s.y, s.w / 2, s.h, 0, 0, Q, Q); return KD.features(g.getImageData(0, 0, Q, Q).data, Q, Q); });
-    thumb.getContext('2d').drawImage(src, s.x, s.y, s.w, s.h, 0, 0, 192, 96);
-    const big = cv(480, 240); big.getContext('2d').drawImage(src, s.x, s.y, s.w, s.h, 0, 0, 480, 240);
-    const m = KD.matchTile(f[0], f[1], counts); const top = m[0]; if (top) counts[top.type.id]--;
-    lastCapture.slots.push({ big, f, read: top ? top.type.id : null, costs: m.slice(0, 3).map(x => tileName(x.type) + ' ' + x.cost.toFixed(2)) });
-    return { id: top ? top.type.id : null, taken: false, cands: m.slice(0, 6).map(x => x.type.id), crop: thumb.toDataURL('image/jpeg', 0.6) }; });
-  S.phase = 'confirm'; render();
+  const fr = cv(480, Math.round(480 * vh / vw)); fr.getContext('2d').drawImage(src, 0, 0, fr.width, fr.height);
+  lastCapture = { frame: fr, size: vw + 'x' + vh, slots: slots.map(s => { const thumb = cv(192, 96), big = cv(480, 240);
+    thumb.getContext('2d').drawImage(src, s.x, s.y, s.w, s.h, 0, 0, 192, 96); big.getContext('2d').drawImage(src, s.x, s.y, s.w, s.h, 0, 0, 480, 240);
+    const px = [0, 1].map(k => { g.drawImage(src, s.x + k * s.w / 2, s.y, s.w / 2, s.h, 0, 0, Q, Q); return g.getImageData(0, 0, Q, Q).data; });
+    return { big, px, dom: px.map(d => KD.dominant(d, Q, Q)), crop: thumb.toDataURL('image/jpeg', 0.6) }; }) };
+  S.line = lastCapture.slots.map(s => ({ id: null, taken: false, cands: [], crop: s.crop, fixed: false }));
+  rematch(); S.phase = 'confirm'; render();
 }
+// (Re)read every domino the player has not set by hand, using the current colour calibration.
+function rematch() { const L = lastCapture, counts = S.counts.slice(); S.line.forEach(l => { if (l.fixed && l.id != null) counts[l.id]--; });
+  const feats = KD.readLine(L.slots.map(s => s.px), Q, Q, model).feats;
+  S.line.forEach((l, i) => { const m = KD.matchTile(feats[i][0], feats[i][1], counts), s = L.slots[i]; s.f = feats[i];
+    if (l.fixed) return; const top = m[0]; if (top) counts[top.type.id]--;
+    l.id = top ? top.type.id : null; l.cands = m.slice(0, 6).map(x => x.type.id); if (s.read === undefined) s.read = l.id; }); }
+const learnSlot = i => { if (lastCapture && lastCapture.slots[i] && S.line[i].id != null) KD.learn(model, KD.TYPES[S.line[i].id], lastCapture.slots[i].dom); };
 // One image with everything needed to diagnose a misread: the crops, what was read, what you corrected it to, and the numbers.
 function debugReport() { const L = lastCapture, n = L.slots.length, c = document.createElement('canvas'); c.width = 1000; c.height = Math.max(20 + n * 310, 60 + L.frame.height);
   const g = c.getContext('2d'); g.fillStyle = '#111'; g.fillRect(0, 0, c.width, c.height); g.font = '15px monospace'; g.textBaseline = 'top';
+  const dm = d => ` dom h${Math.round(d.h)} s${d.s.toFixed(2)} v${d.v.toFixed(2)}`;
   const fmt = f => 'WFAGSM'.split('').map((ch, t) => ch + Math.round(f.raw[t] * 100)).join(' ') + ' crowns ' + f.crowns.count + ' ' + JSON.stringify(f.crowns.blobs.map(b => [b.bw, b.bh, b.area, b.n]));
   L.slots.forEach((s, i) => { const y = 10 + i * 310, now = S.line[i] && S.line[i].id; g.drawImage(s.big, 10, y);
-    g.fillStyle = s.read === now ? '#8f8' : '#f88'; g.fillText(`READ ${s.read == null ? '-' : tileName(KD.TYPES[s.read])}   TRUTH ${now == null ? '-' : tileName(KD.TYPES[now])}`, 10, y + 244);
-    g.fillStyle = '#ccc'; g.fillText(('L ' + fmt(s.f[0])).slice(0, 108), 10, y + 262); g.fillText(('R ' + fmt(s.f[1])).slice(0, 108), 10, y + 278); });
-  g.fillStyle = '#ccc'; g.fillText(`${VERSION} frame ${L.size}`, 510, 10); g.drawImage(L.frame, 510, 34);
+    g.fillStyle = s.read === now ? '#8f8' : '#f88'; g.fillText(`FIRST READ ${s.read == null ? '-' : tileName(KD.TYPES[s.read])}   NOW ${now == null ? '-' : tileName(KD.TYPES[now])}${S.line[i].fixed ? ' (set by hand)' : ''}`, 10, y + 244);
+    g.fillStyle = '#ccc'; g.fillText(('L' + dm(s.dom[0]) + ' ' + fmt(s.f[0])).slice(0, 108), 10, y + 262); g.fillText(('R' + dm(s.dom[1]) + ' ' + fmt(s.f[1])).slice(0, 108), 10, y + 278); });
+  g.fillStyle = '#ccc'; g.fillText(`${VERSION} frame ${L.size} hues ${KD.effective(model).map((p, t) => 'WFAGS'[t] + Math.round(p.h)).join(' ')} learned ${Object.keys(model.learned).map(t => 'WFAGS'[t]).join('')}`, 510, 10); g.drawImage(L.frame, 510, 34);
   g.strokeStyle = '#ffd34d'; g.lineWidth = 2; const k = L.frame.width / +L.size.split('x')[0]; slots.forEach(s => g.strokeRect(510 + s.x * k, 34 + s.y * k, s.w * k, s.h * k));
   const sheet = $('#sheet'); sheet.innerHTML = ''; const url = c.toDataURL('image/png');
   const share = async () => { const blob = await new Promise(r => c.toBlob(r, 'image/png')); const file = new File([blob], 'kingdomino-debug.png', { type: 'image/png' });
@@ -165,13 +176,13 @@ function confirmScreen() {
     h('button', { class: 'small' + (l.taken ? ' on' : ''), onclick: () => { l.taken = !l.taken; render(); } }, l.taken ? 'Taken' : 'Free')));
   const ok = S.line.every(l => l.id != null) && S.line.some(l => !l.taken);
   return h('div', { class: 'stack' }, h('h2', {}, 'Is this the line?'),
-    h('p', { class: 'dim' }, 'Tap a domino to correct it. Mark the ones another player has already claimed as Taken.'), ...items,
-    h('button', { class: 'primary sticky', disabled: ok ? null : '', onclick: () => { S.phase = 'advice'; S.adv = null; render(); } }, 'Get advice'),
+    h('p', { class: 'dim' }, 'Tap a domino to correct it; the others are re-read each time, so fix the first wrong one and check again. Mark dominoes another player has claimed as Taken.'), ...items,
+    h('button', { class: 'primary sticky', disabled: ok ? null : '', onclick: () => { if (lastCapture && lastCapture.slots.length === S.line.length) { S.line.forEach((_, i) => learnSlot(i)); saveModel(); } S.phase = 'advice'; S.adv = null; render(); } }, 'Get advice'),
     h('div', { class: 'row' }, h('button', { class: 'small', onclick: () => { S.phase = 'snap'; render(); } }, 'Retake'),
       lastCapture ? h('button', { class: 'small', onclick: debugReport }, 'Debug report') : null));
 }
 function picker(i) { const counts = remaining(i), l = S.line[i], sheet = $('#sheet'); sheet.innerHTML = '';
-  const choose = id => { l.id = id; $('#modal').classList.remove('show'); render(); };
+  const choose = id => { l.id = id; l.fixed = true; if (lastCapture && lastCapture.slots.length === S.line.length) { learnSlot(i); saveModel(); rematch(); } $('#modal').classList.remove('show'); render(); };
   const mk = ids => h('div', { class: 'choices' }, ids.filter(id => counts[id] > 0).map(id => h('span', { onclick: () => choose(id) }, domEl(KD.TYPES[id]))));
   const likely = (l.cands || []).filter(id => counts[id] > 0);
   sheet.append(h('div', { class: 'bar' }, h('b', {}, 'Which domino is it?'), h('button', { class: 'small', onclick: () => $('#modal').classList.remove('show') }, 'Cancel')));
