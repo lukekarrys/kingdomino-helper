@@ -9,6 +9,7 @@ const AGENTS = {
   v6: st => OLD.advise(st.board, st.held && OLD.TYPES[st.held.id], free(st).map(id => OLD.TYPES[id])),
   tuned: st => KD.advise(st.board, st.held, free(st).map(id => KD.TYPES[id])),
   sim: st => KD.advise2(st),
+  easy: st => KD.adviseMode(st, 'easy'), medium: st => KD.adviseMode(st, 'medium'), hard: st => KD.adviseMode(st, 'hard'),
 };
 function agent(name) { if (AGENTS[name]) return AGENTS[name]; if (name.startsWith('w:')) { const wt = { ...KD.WEIGHTS, ...JSON.parse(name.slice(2)) }; return st => KD.advise(st.board, st.held, free(st).map(id => KD.TYPES[id]), wt); }
   if (name.startsWith('s:')) { const o = JSON.parse(name.slice(2)); if (o.weights) o.weights = { ...KD.WEIGHTS, ...o.weights }; return st => KD.advise2(st, o); } const m = /^simK(\d+)R(\d+)(?:O([\d.]+))?$/.exec(name); if (m) return st => KD.advise2(st, { K: +m[1], R: +m[2], ...(m[3] ? { opp: +m[3] } : {}) }); throw new Error('unknown agent ' + name); }

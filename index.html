@@ -55,14 +55,14 @@
 <body>
 <main id="app"></main>
 <div id="modal"><div class="sheet" id="sheet"></div></div>
-<script src="engine.js?v=7"></script>
+<script src="engine.js?v=8"></script>
 <script>
 'use strict';
 const $ = (s, el = document) => el.querySelector(s);
 const h = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'style') e.style.cssText = v; else if (v !== false && v != null) e.setAttribute(k, v); }
   for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(k)); return e; };
-const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v7';
+const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v8';
 const crowns = n => Array.from({ length: n }, () => { const s = document.createElement('span'); s.style.display = 'contents';
   s.innerHTML = '<svg class="crown" viewBox="0 0 20 16"><path d="M1.5 15h17l1-11-5 4-4.5-7.5L5.5 8l-5-4z" fill="#ffd34d" stroke="#4a3200" stroke-width="1.6" stroke-linejoin="round"/></svg>'; return s; });
 const tileName = t => [t.a, t.b].map(x => KD.NAMES[x.t] + '*'.repeat(x.c)).join(' + ');
@@ -72,11 +72,11 @@ const domEl = (t, cls = '', flip = false) => { const [x, y] = flip ? [t.b, t.a] 
 // ---------------- state ----------------
 let S = null, stream = null, slots = [], lastCapture = null;
 // Colour calibration: learned from dominoes you confirm, kept across games (lighting rarely changes mid-evening).
-const CKEY = 'kingdomino-helper-colours', LKEY = 'kingdomino-helper-main-lens';
+const CKEY = 'kingdomino-helper-colours', LKEY = 'kingdomino-helper-main-lens', MKEY = 'kingdomino-helper-mode';
 let lensId = null, lensLabel = '', thinking = false;
 let model = (() => { try { return JSON.parse(localStorage.getItem(CKEY)) || { learned: {} }; } catch (e) { return { learned: {} }; } })();
 const saveModel = () => { try { localStorage.setItem(CKEY, JSON.stringify(model)); } catch (e) {} };
-const fresh = players => ({ players, round: 1, t: Array.from(KD.newBoard().t), c: Array(81).fill(0), held: null, counts: KD.TYPES.map(t => t.n), phase: 'snap', line: [], history: [] });
+const fresh = (players, mode) => ({ players, mode, round: 1, t: Array.from(KD.newBoard().t), c: Array(81).fill(0), held: null, counts: KD.TYPES.map(t => t.n), phase: 'snap', line: [], history: [] });
 const board = () => ({ t: Int8Array.from(S.t), c: Int8Array.from(S.c) });
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch (e) { return null; } };
@@ -87,18 +87,22 @@ function undo() { if (!S.history.length) return; const hist = S.history; const p
 function render() { stopCam(); const app = $('#app'); app.innerHTML = '';
   if (!S) return app.append(home());
   app.append(h('div', { class: 'bar' },
-    h('div', {}, h('b', {}, S.phase === 'end' ? 'Game over' : S.round > ROUNDS ? 'Last domino' : `Round ${S.round} of ${ROUNDS}`), h('span', { class: 'dim' }, `  ·  ${score().total} pts`)),
+    h('div', {}, h('b', {}, S.phase === 'end' ? 'Game over' : S.round > ROUNDS ? 'Last domino' : `Round ${S.round} of ${ROUNDS}`), h('span', { class: 'dim' }, `  ·  ${score().total} pts  ·  ${S.mode || 'hard'}`)),
     h('div', { class: 'row' }, S.history.length ? h('button', { class: 'small', onclick: undo }, 'Undo turn') : null,
       h('button', { class: 'small', onclick: () => { if (confirm('Abandon this game?')) { S = null; localStorage.removeItem(KEY); render(); } } }, 'Quit'))));
   app.append({ snap, confirm: confirmScreen, advice, end }[S.phase]()); }
 const score = () => KD.finalScore(board());
 
-function home() { const saved = load(); let players = 4;
+function home() { const saved = load(); let players = 4, mode = localStorage.getItem(MKEY) || 'hard';
+  const mb = (m, label) => h('button', { class: m === mode ? 'on' : '', onclick: e => { mode = m; localStorage.setItem(MKEY, m); e.target.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === e.target)); } }, label);
   const pb = n => h('button', { class: n === players ? 'on' : '', onclick: e => { players = n; e.target.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === e.target)); } }, n + ' players');
   return h('div', { class: 'stack' }, h('h1', {}, 'Kingdomino helper ', h('span', { class: 'dim' }, VERSION)),
     h('p', { class: 'dim' }, 'On your turn: snap the line of dominoes, fix anything it misread, then it shows where to place the domino you hold and which one to pick. 5×5 kingdom, castle-in-the-middle and full-grid bonuses on.'),
     h('div', { class: 'row' }, pb(3), pb(4)),
-    h('button', { class: 'primary', onclick: () => { S = fresh(players); save(); render(); } }, 'Start new game'),
+    h('p', { class: 'dim', style: 'margin-top:14px' }, 'How strong should the advice be?'),
+    h('div', { class: 'row' }, mb('easy', 'Easy'), mb('medium', 'Medium'), mb('hard', 'Hard')),
+    h('p', { class: 'dim' }, 'Easy only counts points on the board now. Medium also plans for the bonuses. Hard plays the rest of the game out in its head.'),
+    h('button', { class: 'primary', onclick: () => { S = fresh(players, mode); save(); render(); } }, 'Start new game'),
     Object.keys(model.learned).length ? h('button', { class: 'small', onclick: () => { model = { learned: {} }; saveModel(); render(); } }, 'Reset colour calibration') : null,
     saved && saved.phase !== 'end' ? h('button', { style: 'width:100%', onclick: () => { S = saved; render(); } }, `Resume game (round ${Math.min(saved.round, ROUNDS)})`) : null);
 }
@@ -208,7 +212,7 @@ function advice() {
   const free = lastTurn ? [] : S.line.filter(l => !l.taken).map(l => KD.TYPES[l.id]);
   if (!S.adv) {                                   // the look-ahead takes a moment: show a message, then compute
     if (!thinking) { thinking = true; setTimeout(() => { const t0 = performance.now();
-      const a = KD.advise2({ board: b, held, line: lastTurn ? [] : S.line.map(l => ({ id: l.id, taken: l.taken })), counts: remaining(-1), round: S.round, players: S.players });
+      const a = KD.adviseMode({ board: b, held, line: lastTurn ? [] : S.line.map(l => ({ id: l.id, taken: l.taken })), counts: remaining(-1), round: S.round, players: S.players }, S.mode || 'hard');
       S.adv = { place: a.place, pick: a.pick ? a.pick.id : null, mustDiscard: a.mustDiscard, editing: false, first: null, ev: a.ev, evByPick: a.evByPick, method: a.method, ms: Math.round(performance.now() - t0) };
       thinking = false; if (S && S.phase === 'advice') render(); }, 40); }
     return h('div', { class: 'card big', style: 'text-align:center;padding:40px 12px' }, 'Working out the best move…'); }

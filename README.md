@@ -21,7 +21,7 @@ Seat 0 against three copies of the first play-test strategy, 4 players, both bon
 | Seat 0 plays | Avg score | Win rate |
 |---|---|---|
 | most crowns, best immediate score | 33.6 | 1.5% |
+| **Easy**: one-domino look-ahead on points only, no bonus planning | 45.7 | 10% |
 | first play-test version | 56 | 25% |
-| same, tuned weights | 59.2 | 32% |
-| look-ahead simulation (current) | 70.0 | 64% |
-- `solver/`: the proof that 128 is the best possible 5×5 score (`cd solver && ./run.sh`).
+| **Medium**: one-domino look-ahead, tuned evaluation | 59.2 | 32% |
+| **Hard**: look-ahead simulation and exact endgame | 70.0 | 64% |

@@ -151,6 +151,16 @@ const KD = (() => {
     return finish(best, combos ? 'all final lines' : 'simulation', evByPick);
   }
 
+  // ---------- difficulty levels ----------
+  // easy:   one-domino look-ahead on points already on the board; no planning for either bonus.
+  // medium: one-domino look-ahead with the tuned evaluation (bonuses, dead squares, room to grow).
+  // hard:   medium's shortlist, then simulation of the rest of the game and exact endgame.
+  const EASY_WEIGHTS = { open: 0, cap: 0, plain: 0, centre: 0, dead: 0, harmony: 0, discard: 0 };
+  function adviseMode(st, mode = 'hard') { if (mode === 'hard') return advise2(st);
+    const free = [...new Set(st.line.filter(l => !l.taken).map(l => l.id))].map(id => TYPES[id]);
+    const a = advise(st.board, st.held, free, mode === 'easy' ? EASY_WEIGHTS : WEIGHTS);
+    return { place: a.place, pick: a.pick, pickPlace: a.pickPlace, mustDiscard: a.mustDiscard, ev: null, evByPick: {}, method: mode }; }
+
   // ---------- reading a photo ----------
   const hsv = (r, g, b) => { r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; let h = 0;
     if (d) { if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4; h *= 60; if (h < 0) h += 360; }
@@ -223,6 +233,6 @@ const KD = (() => {
   }
 
   return { W, F, A, G, S, M, CASTLE, EMPTY, N, MID, CENTRE, NAMES, TYPES, NB, newBoard, clone, bbox, placements, place, regions,
-    finalScore, totalScore, evaluate, bestAfter, advise, advise2, rollout, rngFrom, WEIGHTS, SEARCH, features, matchTile, windowOf, isCentred, dominant, learn, effective, readLine, DEFAULT_PROTOS };
+    finalScore, totalScore, evaluate, bestAfter, advise, advise2, adviseMode, rollout, rngFrom, WEIGHTS, SEARCH, features, matchTile, windowOf, isCentred, dominant, learn, effective, readLine, DEFAULT_PROTOS };
 })();
 if (typeof module !== 'undefined') module.exports = KD;
