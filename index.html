@@ -2,13 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#1d1f24">
 <title>Kingdomino helper</title>
 <style>
   :root { --bg:#1d1f24; --panel:#2a2d35; --fg:#f2f2f2; --dim:#a6abb8; --accent:#ffd34d; --go:#4caf50;
     --t0:#e8b93c; --t1:#2f7d32; --t2:#3b8fd9; --t3:#9ccc3d; --t4:#a89878; --t5:#3a3038; --castle:#f4f0e6; }
-  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }   /* manipulation: no double-tap zoom */
+  html { -webkit-text-size-adjust:100%; }
   body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.35 system-ui,sans-serif; }
   main { max-width:520px; margin:0 auto; padding:12px 12px 32px; }
   h1 { font-size:20px; margin:4px 0 2px; } h2 { font-size:17px; margin:14px 0 8px; }
@@ -62,14 +63,14 @@
 <body>
 <main id="app"></main>
 <div id="modal"><div class="sheet" id="sheet"></div></div>
-<script src="engine.js?v=9"></script>
+<script src="engine.js?v=10"></script>
 <script>
 'use strict';
 const $ = (s, el = document) => el.querySelector(s);
 const h = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'style') e.style.cssText = v; else if (v !== false && v != null) e.setAttribute(k, v); }
   for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(k)); return e; };
-const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v9';
+const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v10';
 const crowns = n => Array.from({ length: n }, () => { const s = document.createElement('span'); s.style.display = 'contents';
   s.innerHTML = '<svg class="crown" viewBox="0 0 20 16"><path d="M1.5 15h17l1-11-5 4-4.5-7.5L5.5 8l-5-4z" fill="#ffd34d" stroke="#4a3200" stroke-width="1.6" stroke-linejoin="round"/></svg>'; return s; });
 const tileName = t => [t.a, t.b].map(x => KD.NAMES[x.t] + '*'.repeat(x.c)).join(' + ');
