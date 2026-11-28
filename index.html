@@ -15,6 +15,7 @@
   h1 { font-size:20px; margin:4px 0 2px; } h2 { font-size:17px; margin:14px 0 8px; }
   p { margin:6px 0; } .dim { color:var(--dim); font-size:14px; }
   .bar { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }
+  .bar .row { flex-wrap:nowrap; flex-shrink:0; } .bar .dim { white-space:nowrap; font-size:13px; }
   button { font:inherit; font-weight:600; color:var(--fg); background:var(--panel); border:1px solid #444a57; border-radius:10px; padding:12px 14px; cursor:pointer; }
   button.primary { background:var(--go); border-color:var(--go); color:#fff; width:100%; font-size:18px; padding:15px; margin-top:10px; }
   button.primary:disabled { background:#3c4a3d; border-color:#3c4a3d; color:#9aa59b; }
@@ -63,14 +64,14 @@
 <body>
 <main id="app"></main>
 <div id="modal"><div class="sheet" id="sheet"></div></div>
-<script src="engine.js?v=10"></script>
+<script src="engine.js?v=11"></script>
 <script>
 'use strict';
 const $ = (s, el = document) => el.querySelector(s);
 const h = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'style') e.style.cssText = v; else if (v !== false && v != null) e.setAttribute(k, v); }
   for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(k)); return e; };
-const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v10';
+const ROUNDS = 12, KEY = 'kingdomino-helper-v1', VERSION = 'v11';
 const crowns = n => Array.from({ length: n }, () => { const s = document.createElement('span'); s.style.display = 'contents';
   s.innerHTML = '<svg class="crown" viewBox="0 0 20 16"><path d="M1.5 15h17l1-11-5 4-4.5-7.5L5.5 8l-5-4z" fill="#ffd34d" stroke="#4a3200" stroke-width="1.6" stroke-linejoin="round"/></svg>'; return s; });
 const tileName = t => [t.a, t.b].map(x => KD.NAMES[x.t] + '*'.repeat(x.c)).join(' + ');
@@ -251,8 +252,14 @@ function advice() {
       thinking = false; if (S && S.phase === 'advice') render(); }, 40); }
     return h('div', { class: 'card big', style: 'text-align:center;padding:40px 12px' }, 'Working out the best move…'); }
   const A = S.adv, out = h('div', { class: 'stack' });
+  if (!lastTurn) {
+    out.append(h('h2', {}, (held ? '1. ' : '') + 'Pick this domino'));
+    S.line.forEach(l => { const t = KD.TYPES[l.id], pick = !l.taken && l.id === A.pick;
+      out.append(h('div', { class: 'lineitem' + (l.taken ? ' taken' : '') + (pick ? ' pick' : ''), onclick: () => { if (!l.taken) { A.pick = l.id; render(); } } },
+        domEl(t, pick ? 'big' : ''), h('div', { class: 'grow' }, pick ? h('span', { class: 'tag' }, '← PICK') : h('span', { class: 'dim' }, l.taken ? 'taken' : 'tap if you picked this instead'), !l.taken && A.evByPick && A.evByPick[l.id] != null ? h('div', { class: 'dim' }, `heading for about ${Math.round(A.evByPick[l.id])} points`) : null))); });
+  }
   if (held) {
-    out.append(h('h2', {}, '1. Place the domino you hold'));
+    out.append(h('h2', {}, (lastTurn ? '' : '2. ') + 'Place the domino you hold'));
     if (A.editing) out.append(h('p', { class: 'dim' }, A.first == null ? `Tap the square where the ${KD.NAMES[held.a.t]} half (the left half shown here) goes.` : 'Now tap the square next to it for the other half.'), h('p', {}, domEl(held, 'big')));
     else if (A.place) out.append(h('p', {}, domEl(held, 'big'), h('span', { class: 'dim' }, '  goes in the flashing outline')));
     else out.append(h('p', { class: 'big' }, A.mustDiscard ? 'It fits nowhere: discard it.' : 'Discarded.'), h('p', {}, domEl(held)));
@@ -260,12 +267,6 @@ function advice() {
     out.append(h('div', { class: 'row' }, h('button', { class: 'small' + (A.editing ? ' on' : ''), onclick: () => { A.editing = !A.editing; A.first = null; render(); } }, A.editing ? 'Cancel' : 'I placed it somewhere else'),
       A.editing ? h('button', { class: 'small', onclick: () => { A.place = null; A.editing = false; render(); } }, 'I discarded it') : null));
   } else out.append(h('p', { class: 'dim' }, 'First round: nothing to place yet.'), boardEl(b, null, A));
-  if (!lastTurn) {
-    out.append(h('h2', {}, (held ? '2. ' : '') + 'Pick this domino'));
-    S.line.forEach(l => { const t = KD.TYPES[l.id], pick = !l.taken && l.id === A.pick;
-      out.append(h('div', { class: 'lineitem' + (l.taken ? ' taken' : '') + (pick ? ' pick' : ''), onclick: () => { if (!l.taken) { A.pick = l.id; render(); } } },
-        domEl(t, pick ? 'big' : ''), h('div', { class: 'grow' }, pick ? h('span', { class: 'tag' }, '← PICK') : h('span', { class: 'dim' }, l.taken ? 'taken' : 'tap if you picked this instead'), !l.taken && A.evByPick && A.evByPick[l.id] != null ? h('div', { class: 'dim' }, `heading for about ${Math.round(A.evByPick[l.id])} points`) : null))); });
-  }
   if (A.ev != null) out.append(h('p', { class: 'dim' }, lastTurn ? `Final score: ${Math.round(A.ev)}.` : `Expected final score about ${Math.round(A.ev)} (${A.method}, ${A.ms} ms).`));
   out.append(h('button', { class: 'primary sticky', disabled: A.editing ? '' : null, onclick: commit }, lastTurn ? 'Done: show final score' : 'Done: next turn'));
   return out;
